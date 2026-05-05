@@ -4,7 +4,7 @@ import com.infraadvisor.service.prometheus.PrometheusResponseParser.TsValue;
 import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
@@ -45,7 +45,8 @@ public class MetricPointWriter {
                             @Override
                             public void setValues(PreparedStatement ps, int i) throws SQLException {
                                 TsValue p = points.get(i);
-                                Date d = Date.valueOf(p.ts().atOffset(ZoneOffset.UTC).toLocalDate());
+                                // Сутки считаем в локальной TZ (как договорились в методологии).
+                                Date d = Date.valueOf(p.ts().atZone(ZoneId.systemDefault()).toLocalDate());
                                 ps.setDate(1, d);
                                 ps.setInt(2, collectTargetId);
                                 ps.setInt(3, metricId);

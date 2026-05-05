@@ -36,6 +36,10 @@ public class RecommendationRule {
     @Column(nullable = false)
     private Boolean enabled = true;
 
+    /** Код правила METHODOLOGY.v2 / PROMETHEUS_RULES.yaml (например R-VM-CPU-UP-01). */
+    @Column(name = "methodology_code", length = 32)
+    private String methodologyCode;
+
     public Integer getId() {
         return id;
     }
@@ -98,5 +102,13 @@ public class RecommendationRule {
 
     public void setEnabled(Boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public String getMethodologyCode() {
+        return methodologyCode;
+    }
+
+    public void setMethodologyCode(String methodologyCode) {
+        this.methodologyCode = methodologyCode;
     }
 }

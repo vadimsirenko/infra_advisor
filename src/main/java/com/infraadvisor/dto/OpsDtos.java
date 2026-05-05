@@ -3,6 +3,7 @@ package com.infraadvisor.dto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.infraadvisor.domain.CollectorRunLog;
 import com.infraadvisor.domain.RecommendationRule;
+import com.infraadvisor.domain.RuleThreshold;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -23,7 +24,8 @@ public final class OpsDtos {
             String formula,
             String description,
             int priority,
-            boolean enabled) {}
+            boolean enabled,
+            String methodologyCode) {}
 
     /** Создание правила (POST): обязательны имя, тип инфры и статус результата. */
     public record RecommendationRuleCreateRequest(
@@ -33,7 +35,8 @@ public final class OpsDtos {
             String formula,
             String description,
             Integer priority,
-            Boolean enabled) {}
+            Boolean enabled,
+            String methodologyCode) {}
 
     /**
      * Частичное обновление (PUT): поле {@link JsonNode} равно {@code null}, если ключа в JSON не было — тогда
@@ -46,7 +49,39 @@ public final class OpsDtos {
             JsonNode formula,
             JsonNode description,
             JsonNode priority,
-            JsonNode enabled) {}
+            JsonNode enabled,
+            JsonNode methodologyCode) {}
+
+    public record RuleThresholdRow(
+            String code,
+            String name,
+            String description,
+            double value,
+            double defaultValue,
+            Instant updatedAt) {}
+
+    /** Частичное обновление порога: пока разрешаем менять только value. */
+    public record RuleThresholdPatchBody(JsonNode value) {}
+
+    public static void applyRuleThresholdPatch(RuleThreshold ex, RuleThresholdPatchBody p) {
+        if (p.value() != null) {
+            if (p.value().isNull()) {
+                throw new IllegalArgumentException("value не может быть null");
+            }
+            ex.setValue(p.value().asDouble());
+        }
+        ex.setUpdatedAt(Instant.now());
+    }
+
+    public static RuleThresholdRow fromThreshold(RuleThreshold t) {
+        return new RuleThresholdRow(
+                t.getCode(),
+                t.getName(),
+                t.getDescription(),
+                t.getValue() != null ? t.getValue() : 0.0,
+                t.getDefaultValue() != null ? t.getDefaultValue() : 0.0,
+                t.getUpdatedAt());
+    }
 
     public static void applyRecommendationRulePatch(RecommendationRule ex, RecommendationRulePatchBody p) {
         if (p.name() != null) {
@@ -70,6 +105,9 @@ public final class OpsDtos {
         if (p.enabled() != null) {
             ex.setEnabled(p.enabled().asBoolean());
         }
+        if (p.methodologyCode() != null) {
+            ex.setMethodologyCode(p.methodologyCode().isNull() ? null : p.methodologyCode().asText());
+        }
     }
 
     public static RecommendationRuleRow fromRule(RecommendationRule r) {
@@ -81,7 +119,8 @@ public final class OpsDtos {
                 r.getFormula(),
                 r.getDescription(),
                 r.getPriority() != null ? r.getPriority() : 100,
-                Boolean.TRUE.equals(r.getEnabled()));
+                Boolean.TRUE.equals(r.getEnabled()),
+                r.getMethodologyCode());
     }
 
     /** Одна строка журнала {@code collector_run_log} для UI/мониторинга. */

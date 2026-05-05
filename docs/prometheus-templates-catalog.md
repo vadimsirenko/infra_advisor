@@ -166,6 +166,91 @@
 }
 ```
 
+### VM_SWAP_IN
+
+```json
+{
+  "query": "rate(node_vmstat_pswpin{instance=\"{hostname}:{node-exporter-port}\"}[5m])",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": {
+      "mode": "label_match",
+      "label_match": { "instance": "{hostname}:{node-exporter-port}" }
+    },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### VM_FS_SIZE
+
+```json
+{
+  "query": "node_filesystem_size_bytes{instance=\"{hostname}:{node-exporter-port}\",mountpoint=\"/\",fstype!~\"tmpfs|overlay\"}",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": {
+      "mode": "label_match",
+      "label_match": { "instance": "{hostname}:{node-exporter-port}" }
+    },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### VM_DISK_READ_LAT
+
+```json
+{
+  "query": "sum by (instance) (rate(node_disk_read_time_seconds_total{instance=\"{hostname}:{node-exporter-port}\"}[5m])) / clamp_min(sum by (instance) (rate(node_disk_reads_completed_total{instance=\"{hostname}:{node-exporter-port}\"}[5m])), 0.001)",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": {
+      "mode": "label_match",
+      "label_match": { "instance": "{hostname}:{node-exporter-port}" }
+    },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### VM_DISK_WRITE_LAT
+
+```json
+{
+  "query": "sum by (instance) (rate(node_disk_write_time_seconds_total{instance=\"{hostname}:{node-exporter-port}\"}[5m])) / clamp_min(sum by (instance) (rate(node_disk_writes_completed_total{instance=\"{hostname}:{node-exporter-port}\"}[5m])), 0.001)",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": {
+      "mode": "label_match",
+      "label_match": { "instance": "{hostname}:{node-exporter-port}" }
+    },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### VM_NET_ERR_DROP
+
+```json
+{
+  "query": "sum by (instance) (rate(node_network_receive_drop_total{instance=\"{hostname}:{node-exporter-port}\",device!~\"lo\"}[5m]) + rate(node_network_transmit_drop_total{instance=\"{hostname}:{node-exporter-port}\",device!~\"lo\"}[5m]) + rate(node_network_receive_errs_total{instance=\"{hostname}:{node-exporter-port}\",device!~\"lo\"}[5m]) + rate(node_network_transmit_errs_total{instance=\"{hostname}:{node-exporter-port}\",device!~\"lo\"}[5m]))",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": {
+      "mode": "label_match",
+      "label_match": { "instance": "{hostname}:{node-exporter-port}" }
+    },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
 ---
 
 ## Семейство `okd` (namespace, пустые лейблы у `sum`)
@@ -219,6 +304,34 @@
 ```json
 {
   "query": "sum(kube_resourcequota{namespace=\"{namespace}\",type=\"hard\",resource=\"limits.memory\"})",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": { "mode": "all" },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### NS_QUOTA_STOR_USED
+
+```json
+{
+  "query": "sum(kube_resourcequota{namespace=\"{namespace}\",type=\"used\",resource=\"requests.storage\"})",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": { "mode": "all" },
+    "per_timestamp_reduce": "max"
+  }
+}
+```
+
+### NS_QUOTA_STOR_HARD
+
+```json
+{
+  "query": "sum(kube_resourcequota{namespace=\"{namespace}\",type=\"hard\",resource=\"requests.storage\"})",
   "response_parse": {
     "format": "prometheus_api_v1",
     "result_kind": "matrix",

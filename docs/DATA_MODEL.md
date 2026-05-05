@@ -52,4 +52,4 @@ erDiagram
 | `metric_catalog` | каталог метрик и шаблоны запросов |
 | `*_collect_config` | включение/выключение метрик и override шаблонов на конкретных объектах |
 | `collect_target`, `metrics` | цели сбора и точки метрик |
-| `recommendation_rule` | формульные правила рекомендаций |
+| `recommendation_rule` | формульные правила рекомендаций; колонка `methodology_code` — код из METHODOLOGY.v2 / `PROMETHEUS_RULES.yaml` (например `R-VM-CPU-UP-01`). Правила считаются по **суточным** рядам в `metrics`, поэтому совпадение с подневными интервалами `for:` в YAML приближённое; SLO/HPA в модели не хранятся. |

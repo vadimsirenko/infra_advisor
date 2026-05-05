@@ -1,0 +1,702 @@
+groups:
+  - name: rightsizing-vm-recording
+    interval: 5m
+    rules:
+      - record: vm:cpu_usage_cores:rate5m
+        expr: |
+          sum by (instance) (
+            rate(node_cpu_seconds_total{mode!~"idle|iowait|steal"}[5m])
+          )
+
+      - record: vm:cpu_steal_cores:rate5m
+        expr: |
+          sum by (instance) (
+            rate(node_cpu_seconds_total{mode="steal"}[5m])
+          )
+
+      - record: vm:load5
+        expr: |
+          node_load5
+
+      - record: vm:vcpu_count
+        expr: |
+          machine_cpu_cores
+
+      - record: vm:load_per_vcpu
+        expr: |
+          node_load5
+          / on(instance)
+          clamp_min(machine_cpu_cores, 1)
+
+      - record: vm:mem_total_bytes
+        expr: |
+          node_memory_MemTotal_bytes
+
+      - record: vm:mem_available_bytes
+        expr: |
+          node_memory_MemAvailable_bytes
+
+      - record: vm:mem_used_bytes
+        expr: |
+          node_memory_MemTotal_bytes
+          - node_memory_MemAvailable_bytes
+
+      - record: vm:swapout_pages_per_second:rate5m
+        expr: |
+          rate(node_vmstat_pswpout[5m])
+
+      - record: vm:swapin_pages_per_second:rate5m
+        expr: |
+          rate(node_vmstat_pswpin[5m])
+
+      - record: vm:disk_used_bytes
+        expr: |
+          node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}
+          - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}
+
+      - record: vm:disk_avail_bytes
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}
+
+      - record: vm:disk_size_bytes
+        expr: |
+          node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}
+
+      - record: vm:disk_free_inode_ratio
+        expr: |
+          node_filesystem_files_free{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}
+          /
+          clamp_min(node_filesystem_files{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}, 1)
+
+      - record: vm:disk_io_busy_ratio:rate5m
+        expr: |
+          rate(node_disk_io_time_seconds_total[5m])
+
+      - record: vm:disk_read_latency_seconds:rate5m
+        expr: |
+          rate(node_disk_read_time_seconds_total[5m])
+          /
+          clamp_min(rate(node_disk_reads_completed_total[5m]), 0.001)
+
+      - record: vm:disk_write_latency_seconds:rate5m
+        expr: |
+          rate(node_disk_write_time_seconds_total[5m])
+          /
+          clamp_min(rate(node_disk_writes_completed_total[5m]), 0.001)
+
+      - record: vm:network_errors_drops_per_second:rate5m
+        expr: |
+          rate(node_network_receive_drop_total{device!~"lo"}[5m])
+          + rate(node_network_transmit_drop_total{device!~"lo"}[5m])
+          + rate(node_network_receive_errs_total{device!~"lo"}[5m])
+          + rate(node_network_transmit_errs_total{device!~"lo"}[5m])
+
+  - name: rightsizing-okd-namespace-recording
+    interval: 5m
+    rules:
+      - record: ns:quota_cpu_hard_cores
+        expr: |
+          kube_resourcequota{type="hard",resource="limits.cpu"}
+
+      - record: ns:quota_cpu_used_cores
+        expr: |
+          kube_resourcequota{type="used",resource="limits.cpu"}
+
+      - record: ns:quota_cpu_ratio
+        expr: |
+          kube_resourcequota{type="used",resource="limits.cpu"}
+          /
+          clamp_min(kube_resourcequota{type="hard",resource="limits.cpu"}, 0.001)
+
+      - record: ns:quota_mem_hard_bytes
+        expr: |
+          kube_resourcequota{type="hard",resource="limits.memory"}
+
+      - record: ns:quota_mem_used_bytes
+        expr: |
+          kube_resourcequota{type="used",resource="limits.memory"}
+
+      - record: ns:quota_mem_ratio
+        expr: |
+          kube_resourcequota{type="used",resource="limits.memory"}
+          /
+          clamp_min(kube_resourcequota{type="hard",resource="limits.memory"}, 1)
+
+      - record: ns:quota_storage_hard_bytes
+        expr: |
+          kube_resourcequota{type="hard",resource=~"requests.storage|persistentvolumeclaims"}
+
+      - record: ns:quota_storage_used_bytes
+        expr: |
+          kube_resourcequota{type="used",resource=~"requests.storage|persistentvolumeclaims"}
+
+      - record: ns:quota_storage_ratio
+        expr: |
+          kube_resourcequota{type="used",resource=~"requests.storage|persistentvolumeclaims"}
+          /
+          clamp_min(kube_resourcequota{type="hard",resource=~"requests.storage|persistentvolumeclaims"}, 1)
+
+  - name: rightsizing-okd-service-recording
+    interval: 5m
+    rules:
+      - record: ns:svc_cpu_usage_cores:rate5m
+        expr: |
+          sum by (namespace) (
+            rate(container_cpu_usage_seconds_total{container!="",image!=""}[5m])
+          )
+
+      - record: ns:svc_cpu_throttled_seconds_per_second:rate5m
+        expr: |
+          sum by (namespace) (
+            rate(container_cpu_cfs_throttled_seconds_total{container!=""}[5m])
+          )
+
+      - record: ns:svc_mem_workingset_bytes
+        expr: |
+          sum by (namespace) (
+            container_memory_working_set_bytes{container!="",image!=""}
+          )
+
+      - record: ns:svc_restarts_per_day
+        expr: |
+          sum by (namespace) (
+            increase(kube_pod_container_status_restarts_total[1d])
+          )
+
+      - record: ns:svc_cpu_limit_cores
+        expr: |
+          sum by (namespace) (
+            kube_pod_container_resource_limits{resource="cpu"}
+          )
+
+      - record: ns:svc_mem_limit_bytes
+        expr: |
+          sum by (namespace) (
+            kube_pod_container_resource_limits{resource="memory"}
+          )
+
+      - record: ns:svc_cpu_request_cores
+        expr: |
+          sum by (namespace) (
+            kube_pod_container_resource_requests{resource="cpu"}
+          )
+
+      - record: ns:svc_mem_request_bytes
+        expr: |
+          sum by (namespace) (
+            kube_pod_container_resource_requests{resource="memory"}
+          )
+
+      - record: ns:svc_cpu_usage_to_limit_ratio
+        expr: |
+          sum by (namespace) (
+            rate(container_cpu_usage_seconds_total{container!="",image!=""}[5m])
+          )
+          /
+          clamp_min(
+            sum by (namespace) (
+              kube_pod_container_resource_limits{resource="cpu"}
+            ),
+            0.001
+          )
+
+      - record: ns:svc_cpu_usage_to_request_ratio
+        expr: |
+          sum by (namespace) (
+            rate(container_cpu_usage_seconds_total{container!="",image!=""}[5m])
+          )
+          /
+          clamp_min(
+            sum by (namespace) (
+              kube_pod_container_resource_requests{resource="cpu"}
+            ),
+            0.001
+          )
+
+      - record: ns:svc_mem_workingset_to_limit_ratio
+        expr: |
+          sum by (namespace) (
+            container_memory_working_set_bytes{container!="",image!=""}
+          )
+          /
+          clamp_min(
+            sum by (namespace) (
+              kube_pod_container_resource_limits{resource="memory"}
+            ),
+            1
+          )
+
+      - record: ns:svc_eph_used_bytes
+        expr: |
+          sum by (namespace) (
+            container_fs_usage_bytes{container!="",image!=""}
+          )
+
+      - record: ns:svc_eph_limit_bytes
+        expr: |
+          sum by (namespace) (
+            container_fs_limit_bytes{container!="",image!=""}
+          )
+
+      - record: ns:svc_eph_used_to_limit_ratio
+        expr: |
+          sum by (namespace) (
+            container_fs_usage_bytes{container!="",image!=""}
+          )
+          /
+          clamp_min(
+            sum by (namespace) (
+              container_fs_limit_bytes{container!="",image!=""}
+            ),
+            1
+          )
+
+  - name: rightsizing-recommendations-vm
+    interval: 15m
+    rules:
+      - alert: RVMCPUUp01
+        expr: |
+          (
+            max_over_time(vm:cpu_usage_cores:rate5m[30d])
+            / on(instance) clamp_min(vm:vcpu_count, 1)
+          ) > 0.85
+          or
+          max_over_time(vm:load_per_vcpu[7d]) > 1.20
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-CPU-UP-01
+        annotations:
+          summary: "VM CPU increase candidate"
+          description: |
+            CPU peak is close to current vCPU capacity or load/vCPU is high.
+            Recommended target formula:
+            target_vcpu = ceil(max_over_time(vm:cpu_usage_cores:rate5m[30d]) / 0.70)
+            increase = target_vcpu - current_vcpu
+
+      - alert: RVMCPUDown01
+        expr: |
+          (
+            max_over_time(vm:cpu_usage_cores:rate5m[30d])
+            / on(instance) clamp_min(vm:vcpu_count, 1)
+          ) < 0.45
+          and
+          max_over_time(vm:load_per_vcpu[30d]) < 0.70
+          and
+          max_over_time(vm:cpu_steal_cores:rate5m[30d]) <= 0
+          and
+          max_over_time(vm:swapout_pages_per_second:rate5m[30d]) == 0
+          and
+          max_over_time(vm:network_errors_drops_per_second:rate5m[30d]) == 0
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-CPU-DOWN-01
+        annotations:
+          summary: "VM CPU decrease candidate"
+          description: |
+            CPU peak is low for a long period and there are no conflicting bottleneck signals.
+            Recommended target formula:
+            raw_target_vcpu = ceil(max_over_time(vm:cpu_usage_cores:rate5m[30d]) / 0.70)
+            safe_target_vcpu = max(raw_target_vcpu, ceil(current_vcpu * 0.75), 1)
+            decrease = current_vcpu - safe_target_vcpu
+
+      - alert: RVMRAMUp01
+        expr: |
+          (
+            min_over_time(vm:mem_available_bytes[7d])
+            <
+            (
+              (vm:mem_total_bytes <= 8 * 1024 * 1024 * 1024) * 1 * 1024 * 1024 * 1024
+              +
+              (vm:mem_total_bytes > 8 * 1024 * 1024 * 1024 and vm:mem_total_bytes <= 32 * 1024 * 1024 * 1024) * 2 * 1024 * 1024 * 1024
+              +
+              (vm:mem_total_bytes > 32 * 1024 * 1024 * 1024 and vm:mem_total_bytes <= 128 * 1024 * 1024 * 1024) * 4 * 1024 * 1024 * 1024
+              +
+              (vm:mem_total_bytes > 128 * 1024 * 1024 * 1024) * 8 * 1024 * 1024 * 1024
+            )
+          )
+          or
+          avg_over_time(vm:swapout_pages_per_second:rate5m[24h]) > 0
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-RAM-UP-01
+        annotations:
+          summary: "VM RAM increase candidate"
+          description: |
+            MemAvailable is too low or swap is observed.
+            Recommended target formula:
+            target_ram_bytes = ceil(max_over_time(vm:mem_used_bytes[30d]) / 0.75)
+            increase = target_ram_bytes - current_ram_bytes
+
+      - alert: RVMRAMDown01
+        expr: |
+          (
+            max_over_time(vm:mem_used_bytes[30d])
+            / on(instance) clamp_min(vm:mem_total_bytes, 1)
+          ) < 0.50
+          and
+          max_over_time(vm:swapout_pages_per_second:rate5m[30d]) == 0
+          and
+          max_over_time(vm:network_errors_drops_per_second:rate5m[30d]) == 0
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-RAM-DOWN-01
+        annotations:
+          summary: "VM RAM decrease candidate"
+          description: |
+            Memory peak is low and swap is absent.
+            Recommended target formula:
+            raw_target_ram_bytes = ceil(max_over_time(vm:mem_used_bytes[30d]) / 0.75)
+            safe_target_ram_bytes = max(raw_target_ram_bytes, ceil(current_ram_bytes * 0.85))
+            decrease = current_ram_bytes - safe_target_ram_bytes
+
+      - alert: RVMDISKUp01
+        expr: |
+          (
+            vm:disk_avail_bytes
+            / on(instance, device, mountpoint, fstype) clamp_min(vm:disk_size_bytes, 1)
+          ) < 0.20
+          or
+          predict_linear(vm:disk_used_bytes[30d], 90 * 24 * 3600)
+          >
+          on(instance, device, mountpoint, fstype)
+          (vm:disk_size_bytes * 0.80)
+        for: 2h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-DISK-UP-01
+        annotations:
+          summary: "VM disk increase candidate"
+          description: |
+            Filesystem free space is low or forecast shows exhaustion risk.
+            Recommended target formula:
+            target_disk_bytes = ceil(max(max_over_time(vm:disk_used_bytes[30d]), predict_linear(vm:disk_used_bytes[30d], 90d)) / 0.70)
+            increase = target_disk_bytes - current_disk_bytes
+
+      - alert: RVMDISKDown01
+        expr: |
+          (
+            max_over_time(vm:disk_used_bytes[90d])
+            / on(instance, device, mountpoint, fstype) clamp_min(vm:disk_size_bytes, 1)
+          ) < 0.50
+        for: 24h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-DISK-DOWN-01
+        annotations:
+          summary: "VM disk decrease candidate for next cycle"
+          description: |
+            Filesystem usage is low for a long period.
+            Recommended target formula:
+            target_disk_bytes = ceil(max_over_time(vm:disk_used_bytes[90d]) / 0.70)
+            decrease = current_disk_bytes - target_disk_bytes
+            Apply only on next provisioning/migration cycle.
+
+      - alert: RVMGateStealHigh
+        expr: |
+          avg_over_time(vm:cpu_steal_cores:rate5m[1h]) > 0
+        for: 30m
+        labels:
+          severity: info
+          class: gate
+          scope: vm
+          rule_id: R-VM-GATE-STEAL
+        annotations:
+          summary: "VM has CPU steal"
+          description: |
+            Steal means the hypervisor is not giving CPU time to the VM.
+            CPU resize recommendations must be reviewed manually first.
+
+      - alert: RVMGateDiskLatencyHigh
+        expr: |
+          max_over_time(vm:disk_read_latency_seconds:rate5m[1h]) > 0.05
+          or
+          max_over_time(vm:disk_write_latency_seconds:rate5m[1h]) > 0.05
+        for: 30m
+        labels:
+          severity: info
+          class: gate
+          scope: vm
+          rule_id: R-VM-GATE-DISK
+        annotations:
+          summary: "VM has disk latency bottleneck"
+          description: |
+            High disk latency can invalidate CPU/RAM downsize decisions.
+
+  - name: rightsizing-recommendations-okd-namespace
+    interval: 15m
+    rules:
+      - alert: RNSCPUUp01
+        expr: |
+          max_over_time(ns:quota_cpu_ratio[30d]) > 0.85
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-CPU-UP-01
+        annotations:
+          summary: "Namespace CPU quota increase candidate"
+          description: |
+            CPU quota is close to the hard limit.
+            Recommended target formula:
+            target_hard_cpu = ceil(max_over_time(ns:quota_cpu_used_cores[30d]) / 0.70)
+            increase = target_hard_cpu - current_hard_cpu
+
+      - alert: RNSCPUDown01
+        expr: |
+          max_over_time(ns:quota_cpu_ratio[30d]) < 0.50
+        for: 24h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-CPU-DOWN-01
+        annotations:
+          summary: "Namespace CPU quota decrease candidate"
+          description: |
+            CPU quota is underutilized for a long period.
+            Recommended target formula:
+            raw_target_hard_cpu = ceil(max_over_time(ns:quota_cpu_used_cores[30d]) / 0.70)
+            safe_target_hard_cpu = max(raw_target_hard_cpu, ceil(current_hard_cpu * 0.75))
+            decrease = current_hard_cpu - safe_target_hard_cpu
+
+      - alert: RNSRAMUp01
+        expr: |
+          max_over_time(ns:quota_mem_ratio[30d]) > 0.85
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-RAM-UP-01
+        annotations:
+          summary: "Namespace memory quota increase candidate"
+          description: |
+            Memory quota is close to the hard limit.
+            Recommended target formula:
+            target_hard_mem = ceil(max_over_time(ns:quota_mem_used_bytes[30d]) / 0.75)
+            increase = target_hard_mem - current_hard_mem
+
+      - alert: RNSRAMDown01
+        expr: |
+          max_over_time(ns:quota_mem_ratio[30d]) < 0.50
+        for: 24h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-RAM-DOWN-01
+        annotations:
+          summary: "Namespace memory quota decrease candidate"
+          description: |
+            Memory quota is underutilized for a long period.
+            Recommended target formula:
+            raw_target_hard_mem = ceil(max_over_time(ns:quota_mem_used_bytes[30d]) / 0.75)
+            safe_target_hard_mem = max(raw_target_hard_mem, ceil(current_hard_mem * 0.85))
+            decrease = current_hard_mem - safe_target_hard_mem
+
+      - alert: RNSSTORUp01
+        expr: |
+          max_over_time(ns:quota_storage_ratio[30d]) > 0.85
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-STOR-UP-01
+        annotations:
+          summary: "Namespace storage quota increase candidate"
+          description: |
+            Storage quota is close to the hard limit.
+            Recommended target formula:
+            target_hard_storage = ceil(max_over_time(ns:quota_storage_used_bytes[30d]) / 0.70)
+            increase = target_hard_storage - current_hard_storage
+
+      - alert: RNSSTORDown01
+        expr: |
+          max_over_time(ns:quota_storage_ratio[60d]) < 0.40
+        for: 24h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-namespace
+          rule_id: R-NS-STOR-DOWN-01
+        annotations:
+          summary: "Namespace storage quota decrease candidate"
+          description: |
+            Storage quota is underutilized for a long period.
+            Recommended target formula:
+            target_hard_storage = ceil(max_over_time(ns:quota_storage_used_bytes[60d]) / 0.70)
+            decrease = current_hard_storage - target_hard_storage
+
+  - name: rightsizing-recommendations-okd-service
+    interval: 15m
+    rules:
+      - alert: RSVCCPUUp01
+        expr: |
+          max_over_time(ns:svc_cpu_usage_to_limit_ratio[30d]) > 0.85
+          or
+          sum_over_time(ns:svc_cpu_throttled_seconds_per_second:rate5m[1d]) > 300
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-CPU-UP-01
+        annotations:
+          summary: "Service CPU limit increase candidate"
+          description: |
+            CPU usage is close to limit or throttling is observed.
+            Recommended target formula:
+            target_cpu_limit = ceil(max_over_time(ns:svc_cpu_usage_cores:rate5m[30d]) / 0.70)
+            increase = target_cpu_limit - current_cpu_limit
+
+      - alert: RSVCCPUDown01
+        expr: |
+          max_over_time(ns:svc_cpu_usage_to_limit_ratio[30d]) < 0.45
+          and
+          max_over_time(ns:svc_cpu_throttled_seconds_per_second:rate5m[30d]) == 0
+          and
+          max_over_time(ns:svc_restarts_per_day[30d]) == 0
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-CPU-DOWN-01
+        annotations:
+          summary: "Service CPU limit decrease candidate"
+          description: |
+            CPU limit is underutilized and throttling is absent.
+            Recommended target formula:
+            raw_target_cpu_limit = ceil(max_over_time(ns:svc_cpu_usage_cores:rate5m[30d]) / 0.70)
+            safe_target_cpu_limit = max(raw_target_cpu_limit, ceil(current_cpu_limit * 0.75))
+            decrease = current_cpu_limit - safe_target_cpu_limit
+
+      - alert: RSVCRAMUp01
+        expr: |
+          max_over_time(ns:svc_mem_workingset_to_limit_ratio[30d]) > 0.85
+          or
+          max_over_time(ns:svc_restarts_per_day[7d]) > 0
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-RAM-UP-01
+        annotations:
+          summary: "Service memory limit increase candidate"
+          description: |
+            Working set is close to memory limit or restarts are observed.
+            Recommended target formula:
+            target_mem_limit = ceil(max_over_time(ns:svc_mem_workingset_bytes[30d]) / 0.75)
+            increase = target_mem_limit - current_mem_limit
+
+      - alert: RSVCRAMDown01
+        expr: |
+          max_over_time(ns:svc_mem_workingset_to_limit_ratio[30d]) < 0.50
+          and
+          max_over_time(ns:svc_restarts_per_day[30d]) == 0
+        for: 6h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-RAM-DOWN-01
+        annotations:
+          summary: "Service memory limit decrease candidate"
+          description: |
+            Memory limit is underutilized and no restart pattern is seen.
+            Recommended target formula:
+            raw_target_mem_limit = ceil(max_over_time(ns:svc_mem_workingset_bytes[30d]) / 0.75)
+            safe_target_mem_limit = max(raw_target_mem_limit, ceil(current_mem_limit * 0.85))
+            decrease = current_mem_limit - safe_target_mem_limit
+
+      - alert: RSVCEPHUp01
+        expr: |
+          max_over_time(ns:svc_eph_used_to_limit_ratio[30d]) > 0.85
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-EPH-UP-01
+        annotations:
+          summary: "Service ephemeral storage increase candidate"
+          description: |
+            Ephemeral storage usage is close to limit.
+            Recommended target formula:
+            target_eph_limit = ceil(max_over_time(ns:svc_eph_used_bytes[30d]) / 0.70)
+            increase = target_eph_limit - current_eph_limit
+
+      - alert: RSVCEPHDown01
+        expr: |
+          max_over_time(ns:svc_eph_used_to_limit_ratio[30d]) < 0.50
+        for: 24h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-EPH-DOWN-01
+        annotations:
+          summary: "Service ephemeral storage decrease candidate"
+          description: |
+            Ephemeral storage limit is underutilized for a long period.
+            Recommended target formula:
+            raw_target_eph_limit = ceil(max_over_time(ns:svc_eph_used_bytes[30d]) / 0.70)
+            safe_target_eph_limit = max(raw_target_eph_limit, ceil(current_eph_limit * 0.75))
+            decrease = current_eph_limit - safe_target_eph_limit
+
+      - alert: RK8SThrottling02
+        expr: |
+          sum by (namespace) (
+            increase(container_cpu_cfs_throttled_seconds_total{container!=""}[1d])
+          ) > 300
+          or
+          sum by (namespace) (
+            rate(container_cpu_cfs_throttled_seconds_total{container!=""}[5m])
+          ) > 0.05
+        for: 30m
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-K8S-02
+        annotations:
+          summary: "CPU throttling requires action"
+          description: |
+            Throttling can mean limit is too low, replicas are too few, or the workload is bursty.
+            Review CPU limit, HPA/replicas and workload profile.
+
+      - alert: RK8SRestarts04
+        expr: |
+          sum by (namespace) (
+            increase(kube_pod_container_status_restarts_total[1d])
+          ) >= 3
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-K8S-04
+        annotations:
+          summary: "Restarts require investigation"
+          description: |
+            Restart growth is a symptom, not a sizing answer by itself.
+            Investigate OOMKilled, exit codes and logs before changing limits blindly.

@@ -11,10 +11,12 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260429-6">
+  <link rel="stylesheet" href="/app.css?v=dev-20260505-rm4">
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
+  <!-- SheetJS: выгрузка таблицы «Управление ресурсами» в .xlsx (см. pageResourceManagement.exportExcel). -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
 <body x-data="shell()" x-init="init()">
 
@@ -268,6 +270,21 @@
                         <div class="rec-status"
                              :style="'color:'+statusInfo(rec.result_status).color"
                              x-text="statusInfo(rec.result_status).label"></div>
+                        <div x-show="rec.methodology_code" style="margin-top:2px;font-size:12px;color:#64748b">
+                          <code x-text="rec.methodology_code"></code>
+                        </div>
+                        <div x-show="rec.confidence || (rec.data_days_needed && rec.data_days)" style="margin-top:2px">
+                          <span class="badge-infra" style="font-size:11px;background:#f1f5f9;color:#334155"
+                                x-text="'Confidence: ' + (rec.confidence || '—')"></span>
+                          <span x-show="rec.data_days_needed"
+                                class="badge-infra"
+                                style="font-size:11px;background:#f8fafc;color:#64748b;margin-left:6px"
+                                x-text="(rec.data_days || 0) + ' из ' + rec.data_days_needed + ' суток'"></span>
+                        </div>
+                        <div x-show="rec.blocked_by && rec.blocked_by.length" style="margin-top:4px;font-size:12px;color:#b45309">
+                          Заблокировано gate: <span x-text="(rec.blocked_by || []).join(', ')"></span>
+                        </div>
+                        <div x-show="rec.notes" style="margin-top:4px;font-size:12px;color:#64748b" x-text="rec.notes"></div>
                         <div class="rec-detail" x-text="rec.description"></div>
                         <!-- Формульное правило -->
                         <template x-if="rec.formula">
@@ -293,6 +310,204 @@
             </template>
           </div>
 
+        </div>
+      </template>
+
+      <!-- ── Управление ресурсами (As-Is / To-Be) ───────────────────── -->
+      <template x-if="page==='resource-mgmt'">
+        <div x-data="pageResourceManagement()" x-init="load()" class="page-container page-container--dash">
+          <section class="dash-hero dash-hero--compact">
+            <div class="dash-hero__content">
+              <h2 class="dash-hero__title">Управление ресурсами</h2>
+              <p class="dash-hero__lead">Сводная таблица текущих лимитов и целевых значений по методологии v2 (дельты по сработавшим правилам).</p>
+            </div>
+          </section>
+
+          <div class="card analyze-panel card--elevated">
+            <div class="card-head rm-filters-card-head">
+              <div class="rm-filters-card-head__left">
+                <span class="material-symbols-outlined card-head__icon" aria-hidden="true">filter_list</span>
+                <div class="rm-filters-title-block">
+                  <div class="rm-filters-title-row">
+                    <button type="button"
+                            class="rm-filters-info-btn"
+                            aria-label="Справка по фильтрам и периоду"
+                            title="Период обязателен. Таблицу на странице можно построить только при выбранных продукте и контуре. Выгрузка в Excel доступна всегда (с учётом фильтров; без продукта и контура — по всей базе). Тип ресурса — после выбора контура.">
+                      <span class="material-symbols-outlined rm-filters-info-ico" aria-hidden="true">info</span>
+                    </button>
+                    <div class="card-title card-title--inline rm-filters-heading">Фильтры</div>
+                  </div>
+                </div>
+              </div>
+              <div class="rm-filters-card-head__right">
+                <button type="button"
+                        class="btn btn-secondary rm-excel-btn rm-excel-btn--header"
+                        :disabled="!canExportExcel"
+                        title="Запросить данные с сервера и сохранить в Excel"
+                        @mousedown.prevent="exportExcel()">
+                  <span class="material-symbols-outlined btn__ico" aria-hidden="true">download</span>
+                  Выгрузка в Excel
+                </button>
+              </div>
+            </div>
+            <div class="analyze-filters">
+              <div class="filter-group">
+                <label class="filter-label">С даты</label>
+                <input type="date" class="cf-input" x-model="fromDate">
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">По дату</label>
+                <input type="date" class="cf-input" x-model="toDate">
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Продукт</label>
+                <select class="cf-select" x-model="filterProduct" @change="onProductChange()">
+                  <option value="">Все продукты</option>
+                  <template x-for="p in products" :key="p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Контур</label>
+                <select class="cf-select" x-model="filterEnv" :disabled="!envEnabled" @change="onEnvChange()"
+                        :title="envEnabled ? '' : 'Сначала выберите продукт'">
+                  <option value="">Все контуры</option>
+                  <template x-for="e in envs" :key="e.id">
+                    <option :value="e.id" x-text="e.name"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Тип ресурса</label>
+                <div class="combo-multi" x-data="{ open:false }" @click.outside="open=false">
+                  <button type="button" class="cf-select combo-multi__btn"
+                          :disabled="!infraEnabled"
+                          :title="infraEnabled ? 'Можно выбрать несколько' : 'Сначала выберите контур'"
+                          @mousedown.prevent="if (infraEnabled) open=!open">
+                    <span x-text="infraSelectedLabel()"></span>
+                    <span class="combo-multi__chev">▾</span>
+                  </button>
+                  <div class="combo-multi__menu" x-show="open && infraEnabled" x-transition>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="okd" x-model="filterInfras">
+                      <span>OKD namespace</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="vm" x-model="filterInfras">
+                      <span>VM</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="okd_container" x-model="filterInfras">
+                      <span>OKD контейнеры</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="docker" x-model="filterInfras">
+                      <span>Docker</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <div class="filter-group filter-group--row">
+                <label class="filter-label rm-check">
+                  <input type="checkbox" x-model="onlyWithRecommendations">
+                  <span>Только с рекомендациями</span>
+                </label>
+              </div>
+              <div class="filter-group filter-group--btn filter-group--actions">
+                <label class="filter-label">&nbsp;</label>
+                <div class="rm-filter-actions">
+                  <button type="button" class="btn btn-primary" :disabled="!canLoad" @mousedown.prevent="fetchTable()">
+                    <span x-show="!loading">Пуск</span>
+                    <span x-show="loading" class="btn-loading">Загрузка…</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Модальное окно: формирование Excel-отчёта -->
+          <div class="rm-modal-overlay"
+               x-show="exportModalOpen"
+               x-cloak
+               role="dialog"
+               aria-modal="true"
+               aria-labelledby="rm-export-modal-title"
+               @keydown.escape.window="exportModalOpen && cancelExport()">
+            <div class="rm-modal-dialog" @click.stop>
+              <h3 id="rm-export-modal-title" class="rm-modal-title">Формирование отчета</h3>
+              <p class="rm-modal-text">Подождите, данные запрашиваются с сервера…</p>
+              <div class="rm-modal-spinner-wrap">
+                <div class="spinner rm-modal-spinner" aria-hidden="true"></div>
+              </div>
+              <div class="rm-modal-actions">
+                <button type="button" class="btn btn-secondary" @mousedown.prevent="cancelExport()">Отмена</button>
+              </div>
+            </div>
+          </div>
+
+          <div x-show="loading" class="spinner mt-16" style="margin:24px auto"></div>
+
+          <div x-show="!loading && loaded && rows.length === 0" class="empty-state empty-state--card mt-16">
+            <p class="empty-state__title">Нет строк</p>
+            <p class="empty-state__text" x-show="onlyWithRecommendations">За период нет срабатываний правил или снимите фильтр «Только с рекомендациями».</p>
+            <p class="empty-state__text" x-show="!onlyWithRecommendations">Нет ресурсов в выбранных фильтрах.</p>
+          </div>
+
+          <div x-show="!loading && loaded && rows.length > 0" class="table-wrap rm-table-wrap mt-16">
+            <table class="data-table rm-table">
+              <thead>
+                <tr>
+                  <th>Код продукта</th>
+                  <th>Наименование продукта</th>
+                  <th>Тип ресурса</th>
+                  <th>Наименование ресурса</th>
+                  <th class="rm-num">CPU As-Is</th>
+                  <th class="rm-num">CPU To-Be</th>
+                  <th class="rm-num">CPU Δ</th>
+                  <th class="rm-num">RAM As-Is <span class="rm-unit">(ГиБ)</span></th>
+                  <th class="rm-num">RAM To-Be</th>
+                  <th class="rm-num">RAM Δ</th>
+                  <th class="rm-num">HDD As-Is <span class="rm-unit">(ГиБ)</span></th>
+                  <th class="rm-num">HDD To-Be</th>
+                  <th class="rm-num">HDD Δ</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="(r, idx) in rows" :key="(r.resource_card_type || '') + ':' + (r.resource_card_id ?? '') + ':' + idx">
+                  <tr>
+                    <td><code class="code-badge" x-text="r.product_code || '—'"></code></td>
+                    <td x-text="r.product_name || '—'"></td>
+                    <td x-text="r.resource_type || '—'"></td>
+                    <td>
+                      <template x-if="r.resource_card_type && r.resource_card_id != null">
+                        <code class="code-badge rm-resource-link"
+                              role="link"
+                              tabindex="0"
+                              title="Открыть карточку ресурса"
+                              @mousedown.prevent="openResourceCard(r)"
+                              @keydown.enter.prevent="openResourceCard(r)"
+                              @keydown.space.prevent="openResourceCard(r)"
+                              x-text="r.resource_name || '—'"></code>
+                      </template>
+                      <template x-if="!r.resource_card_type || r.resource_card_id == null">
+                        <span x-text="r.resource_name || '—'"></span>
+                      </template>
+                    </td>
+                    <td class="rm-num" x-text="fmtCpu(r.cpu_as_is)"></td>
+                    <td class="rm-num" x-text="fmtCpu(r.cpu_to_be)"></td>
+                    <td class="rm-num" :class="deltaClass(r.cpu_delta)" x-text="fmtCpu(r.cpu_delta)"></td>
+                    <td class="rm-num" x-text="fmtGiB(r.ram_as_is)"></td>
+                    <td class="rm-num" x-text="fmtGiB(r.ram_to_be)"></td>
+                    <td class="rm-num" :class="deltaClass(r.ram_delta)" x-text="fmtGiB(r.ram_delta)"></td>
+                    <td class="rm-num" x-text="fmtGiB(r.hdd_as_is)"></td>
+                    <td class="rm-num" x-text="fmtGiB(r.hdd_to_be)"></td>
+                    <td class="rm-num" :class="deltaClass(r.hdd_delta)" x-text="fmtGiB(r.hdd_delta)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
         </div>
       </template>
 
@@ -488,6 +703,21 @@
                             <div class="rec-status"
                                  :style="'color:'+statusInfo(rec.result_status).color"
                                  x-text="statusInfo(rec.result_status).label"></div>
+                            <div x-show="rec.methodology_code" style="margin-top:2px;font-size:12px;color:#64748b">
+                              <code x-text="rec.methodology_code"></code>
+                            </div>
+                            <div x-show="rec.confidence || (rec.data_days_needed && rec.data_days)" style="margin-top:2px">
+                              <span class="badge-infra" style="font-size:11px;background:#f1f5f9;color:#334155"
+                                    x-text="'Confidence: ' + (rec.confidence || '—')"></span>
+                              <span x-show="rec.data_days_needed"
+                                    class="badge-infra"
+                                    style="font-size:11px;background:#f8fafc;color:#64748b;margin-left:6px"
+                                    x-text="(rec.data_days || 0) + ' из ' + rec.data_days_needed + ' суток'"></span>
+                            </div>
+                            <div x-show="rec.blocked_by && rec.blocked_by.length" style="margin-top:4px;font-size:12px;color:#b45309">
+                              Заблокировано gate: <span x-text="(rec.blocked_by || []).join(', ')"></span>
+                            </div>
+                            <div x-show="rec.notes" style="margin-top:4px;font-size:12px;color:#64748b" x-text="rec.notes"></div>
                             <div class="rec-detail" x-text="rec.description"></div>
                             <!-- Формульное правило -->
                             <template x-if="rec.formula">
@@ -509,7 +739,7 @@
 
                     <!-- Все метрики (серым): max / last / avg / min за период -->
                     <div class="rec-metrics-all" x-show="allMetricStats && allMetricStats.length">
-                      <div class="rec-metrics-all__title">Все метрики за период (серым)</div>
+                      <div class="rec-metrics-all__title">Метрики за период (справочно)</div>
                       <div class="rec-metrics-all__list">
                         <template x-for="m in allMetricStats" :key="m.key">
                           <div class="rec-metrics-all__row">
@@ -534,10 +764,14 @@
                 <div class="svc-charts-title">Метрики</div>
                 <div class="charts-grid">
                   <template x-for="c in charts" :key="c.metricId">
-                    <div class="card">
-                      <div class="card-title">
+                    <div class="card chart-card">
+                      <div class="card-title chart-card__title">
                         <span x-text="c.title"></span>
                         <span x-show="c.unit" class="svc-metric-unit" x-text="c.unit"></span>
+                        <span x-show="c.description" class="metric-info" tabindex="0" role="note" aria-label="Описание метрики">
+                          <span class="metric-info__icon">i</span>
+                          <span class="metric-info__tip" x-text="c.description"></span>
+                        </span>
                       </div>
                       <canvas :id="'sc-'+c.metricId" style="max-height:200px"></canvas>
                     </div>
@@ -2308,6 +2542,76 @@
             </div>
           </div>
 
+          <!-- ── Пороги ── -->
+          <div x-show="tab==='thresholds'">
+            <div class="tab-toolbar tab-toolbar--filters">
+              <div class="cfg-filters">
+                <input class="cf-input" x-model="thrFilter"
+                       placeholder="Поиск по коду/названию/описанию…" style="min-width:320px">
+                <span class="cfg-filter-count" x-text="filteredThresholds.length + ' из ' + thresholds.length"></span>
+                <button class="btn btn-sm"
+                        x-show="thrFilter"
+                        @mousedown.prevent="thrFilter=''">✕ Сбросить</button>
+              </div>
+            </div>
+
+            <p class="hint" style="margin:0 0 10px;color:#64748b">
+              Пороги — это переменные вида <code>THR_*</code>, которые используются в формулах правил вместо «зашитых» чисел.
+              Меняя порог, вы меняете поведение рекомендаций без правки формул.
+            </p>
+
+            <div class="card">
+              <table class="data-table">
+                <colgroup>
+                  <col style="width:200px">
+                  <col>
+                  <col style="width:180px">
+                  <col style="width:120px">
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Код</th>
+                    <th>Название / описание</th>
+                    <th>Значение</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-if="filteredThresholds.length === 0">
+                    <tr><td colspan="4" class="empty-state" style="padding:16px">Нет порогов</td></tr>
+                  </template>
+                  <template x-for="t in filteredThresholds" :key="t.code">
+                    <tr>
+                      <td>
+                        <code class="code-badge" x-text="t.code"></code>
+                      </td>
+                      <td>
+                        <div style="font-weight:600" x-text="t.name"></div>
+                        <div style="font-size:12px;color:#64748b" x-text="t.description || '—'"></div>
+                      </td>
+                      <td>
+                        <div style="display:flex;gap:8px;align-items:center">
+                          <input class="cf-input" style="max-width:120px"
+                                 :value="thrValueDraft(t.code, t.value)"
+                                 @input="thrDraft[t.code] = $event.target.value">
+                          <span style="font-size:12px;color:#94a3b8" x-text="'по умолчанию ' + (t.default_value ?? t.defaultValue ?? '')"></span>
+                        </div>
+                      </td>
+                      <td class="row-actions">
+                        <button class="btn btn-sm btn-ok"
+                                :disabled="savingThrCode === t.code"
+                                @mousedown.prevent="saveThreshold(t.code)">
+                          <span x-show="savingThrCode !== t.code">Сохранить</span>
+                          <span x-show="savingThrCode === t.code">…</span>
+                        </button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- ── Справочники ── -->
           <div x-show="tab==='dicts'">
 
@@ -2444,6 +2748,6 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/app.js?v=dev-20260429-6"></script>
+  <script src="/app.js?v=dev-20260505-rm4"></script>
 </body>
 </html>

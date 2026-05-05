@@ -45,22 +45,30 @@ function ensureApiPrefix() {
 }
 
 async function api(path, opts = {}) {
+  const { signal: userSignal, timeoutMs: optTimeoutMs, ...fetchOpts } = opts;
+  const timeoutMs = optTimeoutMs != null ? optTimeoutMs : 30000;
   const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 30000;
   const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  let onUserAbort;
+  if (userSignal) {
+    if (userSignal.aborted) {
+      clearTimeout(t);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    onUserAbort = () => controller.abort(new DOMException('Aborted', 'AbortError'));
+    userSignal.addEventListener('abort', onUserAbort);
+  }
   let res;
   try {
     await ensureApiPrefix();
-    const tryFetch = async (url) =>
-      fetch(url, {
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        ...opts,
-      });
-
-    res = await tryFetch((API_PREFIX || '') + path);
+    res = await fetch((API_PREFIX || '') + path, {
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      ...fetchOpts,
+    });
   } finally {
     clearTimeout(t);
+    if (userSignal && onUserAbort) userSignal.removeEventListener('abort', onUserAbort);
   }
   if (!res.ok) {
     const txt = await res.text().catch(() => res.statusText);
@@ -89,7 +97,8 @@ async function api(path, opts = {}) {
 }
 
 const get  = (path) => api(path);
-const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
+/** @param {object} [extra] — например { signal, timeoutMs } для отмены длинных запросов */
+const post = (path, body, extra = {}) => api(path, { method: 'POST', body: JSON.stringify(body), ...extra });
 const put  = (path, body) => api(path, { method: 'PUT',  body: JSON.stringify(body) });
 const patch = (path, body) => api(path, { method: 'PATCH', body: JSON.stringify(body) });
 const del  = (path) => api(path, { method: 'DELETE' });
@@ -268,6 +277,12 @@ function shell() {
             icon: 'space_dashboard',
             hint: 'Рекомендации и нагрузка',
           },
+          {
+            page: 'resource-mgmt',
+            label: 'Управление ресурсами',
+            icon: 'table_chart',
+            hint: 'As-Is / To-Be по CPU, RAM, диску',
+          },
         ],
       },
       {
@@ -302,6 +317,7 @@ function shell() {
     ],
     titles: {
       dashboard: 'Дашборд',
+      'resource-mgmt': 'Управление ресурсами',
       services: 'Ресурсы',
       keycloak: 'Keycloak',
       templates: 'Параметры сбора',
@@ -312,6 +328,7 @@ function shell() {
     },
     pageSubtitles: {
       dashboard: 'Сводка по сервисам и правилам рекомендаций',
+      'resource-mgmt': 'Таблица лимитов и целевых значений по методологии',
       services: 'Контейнеры, OKD namespace, VM и приложения',
       keycloak: 'Сводные таблицы активности по продуктам и контурам',
       templates: 'Каталог метрик и связка с сервисами',
@@ -379,6 +396,8 @@ function pageDashboard() {
       add_ram:         { icon: '▲', color: '#fb8c00', label: 'Увеличить RAM'     },
       reduce_ram:      { icon: '▼', color: '#66bb6a', label: 'Снизить RAM'       },
       expand_disk:     { icon: '▲', color: '#8e24aa', label: 'Расширить диск'    },
+      plan_disk_shrink:{ icon: '◁', color: '#7b1fa2', label: 'Диск: следующий цикл' },
+      gate:            { icon: '⛔', color: '#c62828', label: 'Gate (проверка)'   },
       ok:              { icon: '✓', color: '#26a69a', label: 'Норма'             },
       overload:        { icon: '!', color: '#b71c1c', label: 'Перегрузка'        },
       security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
@@ -592,6 +611,213 @@ function pageDashboard() {
 }
 
 /* =========================================================
+   Управление ресурсами (As-Is / To-Be)
+   ========================================================= */
+function pageResourceManagement() {
+  const today = new Date().toISOString().slice(0, 10);
+  const ago30 = daysAgo(30).slice(0, 10);
+
+  return {
+    fromDate: ago30,
+    toDate: today,
+    filterProduct: '',
+    filterEnv: '',
+    filterInfras: [],
+    onlyWithRecommendations: true,
+    products: [],
+    envs: [],
+    rows: [],
+    loading: false,
+    loaded: false,
+    exportModalOpen: false,
+    exportLoading: false,
+    _exportAbort: null,
+
+    get canLoad() {
+      return !!(this.filterProduct && this.filterEnv && !this.loading && !this.exportLoading);
+    },
+    get envEnabled() { return !!this.filterProduct; },
+    /** Тип ресурса доступен только после выбора конкретного контура (не «Все контуры»). */
+    get infraEnabled() { return !!this.filterEnv; },
+    /** Excel: отдельный запрос к API; недоступен во время построения таблицы или уже идущей выгрузки. */
+    get canExportExcel() {
+      return !this.loading && !this.exportLoading;
+    },
+
+    infraSelectedLabel() {
+      const xs = Array.isArray(this.filterInfras) ? this.filterInfras : [];
+      const set = new Set(xs.map(x => String(x || '').toLowerCase()).filter(Boolean));
+      if (!set.size) return 'Все типы';
+      const order = [
+        ['okd', 'OKD'],
+        ['vm', 'VM'],
+        ['okd_container', 'Контейнеры'],
+        ['docker', 'Docker'],
+      ];
+      const labels = order.filter(([k]) => set.has(k)).map(([, l]) => l);
+      return labels.join(', ') || 'Все';
+    },
+
+    async load() {
+      const [p, e] = await Promise.all([get('/product/'), get('/environment/')]);
+      this.products = p;
+      this.envs = e;
+    },
+
+    onProductChange() {
+      this.filterProduct = String(this.filterProduct || '');
+      this.filterEnv = '';
+      this.filterInfras = [];
+    },
+
+    onEnvChange() {
+      this.filterEnv = String(this.filterEnv || '');
+      if (!this.filterEnv) {
+        this.filterInfras = [];
+      } else if (!Array.isArray(this.filterInfras) || this.filterInfras.length === 0) {
+        this.filterInfras = ['okd', 'vm'];
+      }
+    },
+
+    /** Тело POST /resource-management/table (таблица и Excel используют одни и те же фильтры). */
+    buildTableRequestBody() {
+      const body = {
+        from_ts: this.fromDate + 'T00:00:00',
+        to_ts: this.toDate + 'T23:59:59',
+        product_id: this.filterProduct ? +this.filterProduct : null,
+        environment_id: this.filterEnv ? +this.filterEnv : null,
+        only_with_recommendations: !!this.onlyWithRecommendations,
+      };
+      if (this.infraEnabled) {
+        const selected = Array.isArray(this.filterInfras) ? this.filterInfras.map((x) => String(x || '').toLowerCase()) : [];
+        const selectedSet = new Set(selected.filter(Boolean));
+        const effectiveSet = selectedSet.size ? selectedSet : new Set(['okd', 'vm', 'okd_container', 'docker']);
+        body.infra_types = Array.from(effectiveSet);
+      } else {
+        body.infra_types = null;
+      }
+      return body;
+    },
+
+    async fetchTable() {
+      this.loading = true;
+      this.rows = [];
+      this.loaded = false;
+      try {
+        const body = this.buildTableRequestBody();
+        this.rows = await post('/resource-management/table', body) || [];
+        this.loaded = true;
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+      this.loading = false;
+    },
+
+    cancelExport() {
+      if (this._exportAbort) {
+        try {
+          this._exportAbort.abort();
+        } catch (_) {
+          /* ignore */
+        }
+        this._exportAbort = null;
+      }
+      this.exportModalOpen = false;
+      this.exportLoading = false;
+    },
+
+    _isAbortError(e) {
+      return (
+        (e && e.name === 'AbortError') ||
+        (e instanceof DOMException && e.name === 'AbortError') ||
+        (e && String(e.message || '').toLowerCase().includes('aborted'))
+      );
+    },
+
+    /** Excel: запрос данных с сервера в модальном окне; отмена через AbortController. */
+    async exportExcel() {
+      if (typeof XLSX === 'undefined' || !XLSX.utils || !XLSX.writeFile) {
+        alert('Не удалось загрузить библиотеку для Excel. Проверьте доступ к сети и обновите страницу.');
+        return;
+      }
+      if (this.exportLoading || this.loading) return;
+
+      this.exportModalOpen = true;
+      this.exportLoading = true;
+      const ac = new AbortController();
+      this._exportAbort = ac;
+
+      try {
+        const body = this.buildTableRequestBody();
+        const exportRows =
+          (await post('/resource-management/table', body, {
+            signal: ac.signal,
+            timeoutMs: 600000,
+          })) || [];
+
+        if (ac.signal.aborted) return;
+
+        const data = exportRows.map((r) => ({
+          'Код продукта': r.product_code ?? '',
+          'Наименование продукта': r.product_name ?? '',
+          'Тип ресурса': r.resource_type ?? '',
+          'Наименование ресурса': r.resource_name ?? '',
+          'CPU As-Is': r.cpu_as_is,
+          'CPU To-Be': r.cpu_to_be,
+          'CPU Δ': r.cpu_delta,
+          'RAM As-Is (ГиБ)': r.ram_as_is,
+          'RAM To-Be (ГиБ)': r.ram_to_be,
+          'RAM Δ (ГиБ)': r.ram_delta,
+          'HDD As-Is (ГиБ)': r.hdd_as_is,
+          'HDD To-Be (ГиБ)': r.hdd_to_be,
+          'HDD Δ (ГиБ)': r.hdd_delta,
+        }));
+        const ws = XLSX.utils.json_to_sheet(data);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Ресурсы');
+        const fname = `infraadvisor-resources_${this.fromDate}_${this.toDate}.xlsx`;
+        XLSX.writeFile(wb, fname);
+      } catch (e) {
+        if (this._isAbortError(e)) return;
+        alert('Ошибка: ' + (e && e.message ? e.message : String(e)));
+      } finally {
+        this.exportLoading = false;
+        this.exportModalOpen = false;
+        this._exportAbort = null;
+      }
+    },
+
+    fmtCpu(v) {
+      if (v == null || v === '') return '—';
+      const n = Number(v);
+      if (Number.isNaN(n)) return '—';
+      return n.toFixed(3);
+    },
+
+    fmtGiB(v) {
+      if (v == null || v === '') return '—';
+      const n = Number(v);
+      if (Number.isNaN(n)) return '—';
+      return n.toFixed(2);
+    },
+
+    deltaClass(d) {
+      const n = Number(d);
+      if (Number.isNaN(n) || Math.abs(n) < 1e-6) return '';
+      return n > 0 ? 'rm-delta--up' : 'rm-delta--down';
+    },
+
+    /** Переход на карточку ресурса (как клик по строке на странице «Ресурсы»). */
+    openResourceCard(r) {
+      const t = r.resource_card_type;
+      const id = r.resource_card_id;
+      if (t == null || String(t).trim() === '' || id == null) return;
+      Alpine.store('nav').goResource(String(t), id, this.fromDate, this.toDate);
+    },
+  };
+}
+
+/* =========================================================
    Services
    ========================================================= */
 function pageServices() {
@@ -695,6 +921,8 @@ function pageResourceDetail() {
       add_ram:         { icon: '▲', color: '#fb8c00', label: 'Увеличить RAM'     },
       reduce_ram:      { icon: '▼', color: '#66bb6a', label: 'Снизить RAM'       },
       expand_disk:     { icon: '▲', color: '#8e24aa', label: 'Расширить диск'    },
+      plan_disk_shrink:{ icon: '◁', color: '#7b1fa2', label: 'Диск: следующий цикл' },
+      gate:            { icon: '⛔', color: '#c62828', label: 'Gate (проверка)'   },
       ok:              { icon: '✓', color: '#26a69a', label: 'Норма'             },
       overload:        { icon: '!', color: '#b71c1c', label: 'Перегрузка'        },
       security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
@@ -830,6 +1058,7 @@ function pageResourceDetail() {
           metricId,
           code: catEntry?.code || '',
           title: catEntry?.name || ('Метрика ' + metricId),
+          description: (catEntry?.description && String(catEntry.description).trim()) ? String(catEntry.description).trim() : '',
           unit:  displayUnit(catEntry?.unit || '', isMemoryMetricCode(catEntry?.code || '')),
           aggregation,
           metricCoeff: parseMetricCoeff(catEntry?.metric_coeff),
@@ -1529,9 +1758,10 @@ function pageConfig() {
       { id: 'vms',       label: 'Виртуальные машины'    },
       { id: 'catalog',   label: 'Каталог метрик'       },
       { id: 'rules',     label: 'Правила рекомендаций' },
+      { id: 'thresholds',label: 'Пороги'                },
       { id: 'dicts',     label: 'Справочники'           },
     ],
-    products: [], envs: [], services: [], okdRows: [], vmRows: [], catalog: [], rules: [],
+    products: [], envs: [], services: [], okdRows: [], vmRows: [], catalog: [], rules: [], thresholds: [],
     productEnvConfigs: [],
     editingId: null, form: {}, err: '', saving: false,
     /** Вкладка «Сервисы»: подсветка полей с ошибкой валидации / 409 */
@@ -1598,6 +1828,11 @@ function pageConfig() {
     ruleFilterInfra: '',
     ruleFilterName: '',
     ruleFilterMetric: '',
+
+    // Вкладка «Пороги»
+    thrFilter: '',
+    thrDraft: {},
+    savingThrCode: '',
 
     get filteredRules() {
       const name   = this.ruleFilterName.trim().toLowerCase();
@@ -2051,10 +2286,11 @@ function pageConfig() {
       this.vmMetrics = {};
       this.svcMetrics = {};
       try {
-        const [p, e, s, okd, vm, c, r, pec, dHandlers, dAgg, dInfra] = await Promise.all([
+        const [p, e, s, okd, vm, c, r, thr, pec, dHandlers, dAgg, dInfra] = await Promise.all([
           get('/product/'), get('/environment/'), get('/service/'),
           get('/okd/'), get('/virtual-machine/'),
           get('/metric-catalog/'), get('/recommendation-rules/'),
+          get('/rule-thresholds/'),
           get('/product-env-config/'),
           get('/dict/handler-types'),
           get('/dict/aggregation-policies'),
@@ -2063,6 +2299,7 @@ function pageConfig() {
         this.products = p; this.envs = e; this.services = s;
         this.okdRows = okd; this.vmRows = vm;
         this.catalog = c; this.rules = r;
+        this.thresholds = Array.isArray(thr) ? thr : [];
         this.productEnvConfigs = pec;
         this.dictHandlerTypes = dHandlers || [];
         this.dictAggregationPolicies = dAgg || [];
@@ -2585,6 +2822,45 @@ function pageConfig() {
         }
       } catch(e) { alert('Ошибка: ' + e.message); }
       this.togglingMetric = null;
+    },
+
+    get filteredThresholds() {
+      const q = (this.thrFilter || '').trim().toLowerCase();
+      return (this.thresholds || []).filter(t =>
+        !q
+          || String(t.code || '').toLowerCase().includes(q)
+          || String(t.name || '').toLowerCase().includes(q)
+          || String(t.description || '').toLowerCase().includes(q)
+      );
+    },
+
+    thrValueDraft(code, currentValue) {
+      const k = String(code || '');
+      if (!k) return '';
+      if (Object.prototype.hasOwnProperty.call(this.thrDraft, k)) return this.thrDraft[k];
+      // в инпут отдаём строку — так проще вводить 0.10 без автопреобразований
+      return currentValue != null ? String(currentValue) : '';
+    },
+
+    async saveThreshold(code) {
+      const k = String(code || '').trim();
+      if (!k) return;
+      const raw = this.thrDraft[k] != null ? String(this.thrDraft[k]).trim() : '';
+      const v = Number(raw.replace(',', '.'));
+      if (!Number.isFinite(v)) {
+        this.err = 'Некорректное число для порога ' + k;
+        return;
+      }
+      this.savingThrCode = k;
+      try {
+        await put('/rule-thresholds/' + encodeURIComponent(k), { value: v });
+        await this.load();
+        this.savingThrCode = '';
+      } catch (e) {
+        console.error(e);
+        this.err = 'Не удалось сохранить порог ' + k + ': ' + (e.message || String(e));
+        this.savingThrCode = '';
+      }
     },
   };
 }

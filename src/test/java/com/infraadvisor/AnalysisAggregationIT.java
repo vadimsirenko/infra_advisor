@@ -52,8 +52,8 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
         int ruleId =
                 jdbc.queryForObject(
                         """
-                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled)
-                        VALUES('TEST: agg VM_CPU_STEAL', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true)
+                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled, methodology_code)
+                        VALUES('TEST: agg VM_CPU_STEAL', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true, 'TEST-AGG')
                         RETURNING id
                         """,
                         Integer.class);
@@ -106,8 +106,8 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
         int ruleId =
                 jdbc.queryForObject(
                         """
-                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled)
-                        VALUES('TEST: disabled metric', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true)
+                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled, methodology_code)
+                        VALUES('TEST: disabled metric', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true, 'TEST-DIS')
                         RETURNING id
                         """,
                         Integer.class);
@@ -162,8 +162,8 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
         int ruleId =
                 jdbc.queryForObject(
                         """
-                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled)
-                        VALUES('TEST: missing metric', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true)
+                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled, methodology_code)
+                        VALUES('TEST: missing metric', 'vm', 'ok', 'VM_CPU_STEAL >= 0', 'test', 1, true, 'TEST-MIS')
                         RETURNING id
                         """,
                         Integer.class);
@@ -204,8 +204,8 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
         int ruleId =
                 jdbc.queryForObject(
                         """
-                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled)
-                        VALUES('TEST: metric coeff', 'vm', 'ok', 'VM_CPU_STEAL >= 1', 'test', 1, true)
+                        INSERT INTO recommendation_rule(name, infra_type, result_status, formula, description, priority, enabled, methodology_code)
+                        VALUES('TEST: metric coeff', 'vm', 'ok', 'VM_CPU_STEAL >= 1', 'test', 1, true, 'TEST-COEF')
                         RETURNING id
                         """,
                         Integer.class);

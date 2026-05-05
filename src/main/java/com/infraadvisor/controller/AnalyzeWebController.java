@@ -3,6 +3,8 @@ package com.infraadvisor.controller;
 import com.infraadvisor.domain.RecommendationRule;
 import com.infraadvisor.dto.AnalyzeDtos.AnalyzeRequest;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceAnalysisResult;
+import com.infraadvisor.dto.AnalyzeDtos.ResourceManagementRequest;
+import com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow;
 import com.infraadvisor.dto.AnalyzeDtos.ServiceAnalysisResult;
 import com.infraadvisor.dto.OpsDtos;
 import com.infraadvisor.dto.OpsDtos.RecommendationRuleCreateRequest;
@@ -68,6 +70,10 @@ public class AnalyzeWebController {
         r.setDescription(req.description());
         r.setPriority(req.priority() != null ? req.priority() : 100);
         r.setEnabled(req.enabled() == null || req.enabled());
+        r.setMethodologyCode(
+                req.methodologyCode() != null && !req.methodologyCode().isBlank()
+                        ? req.methodologyCode().trim()
+                        : null);
         return OpsDtos.fromRule(recommendationRuleRepository.save(r));
     }
 
@@ -101,5 +107,12 @@ public class AnalyzeWebController {
     @PostMapping("/analyze-resource")
     public ResourceAnalysisResult analyzeResource(@RequestBody AnalyzeRequest req) {
         return analysisService.analyzeResource(req);
+    }
+
+    @Operation(summary = "Таблица As-Is / To-Be по ресурсам (управление ресурсами)")
+    @OpenApiDoc.AnalyzeOrReport
+    @PostMapping("/resource-management/table")
+    public List<ResourceSizingRow> resourceManagementTable(@RequestBody ResourceManagementRequest req) {
+        return analysisService.resourceManagement(req);
     }
 }
