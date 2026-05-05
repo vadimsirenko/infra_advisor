@@ -155,13 +155,33 @@
               </div>
               <div class="filter-group">
                 <label class="filter-label">Тип инфры</label>
-                <select class="cf-select" x-model="filterInfra" :disabled="!infraEnabled">
-                  <option value="">Все</option>
-                  <option value="okd">OKD namespace</option>
-                  <option value="okd_container">OKD контейнеры</option>
-                  <option value="vm">VM</option>
-                  <option value="docker">Docker</option>
-                </select>
+                <div class="combo-multi" x-data="{ open:false }" @click.outside="open=false">
+                  <button type="button" class="cf-select combo-multi__btn"
+                          :disabled="!infraEnabled"
+                          @mousedown.prevent="if (infraEnabled) open=!open"
+                          title="Можно выбрать несколько. По умолчанию выбраны OKD и VM.">
+                    <span x-text="infraSelectedLabel()"></span>
+                    <span class="combo-multi__chev">▾</span>
+                  </button>
+                  <div class="combo-multi__menu" x-show="open && infraEnabled" x-transition>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="okd" x-model="filterInfras">
+                      <span>OKD namespace</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="vm" x-model="filterInfras">
+                      <span>VM</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="okd_container" x-model="filterInfras">
+                      <span>OKD контейнеры</span>
+                    </label>
+                    <label class="combo-multi__item">
+                      <input type="checkbox" value="docker" x-model="filterInfras">
+                      <span>Docker</span>
+                    </label>
+                  </div>
+                </div>
               </div>
               <div class="filter-group filter-group--btn">
                 <label class="filter-label">&nbsp;</label>
@@ -341,7 +361,9 @@
                 <template x-if="filtered.length === 0">
                   <tr><td colspan="6" class="empty-cell">Нет данных</td></tr>
                 </template>
-                <template x-for="s in filtered" :key="s.id">
+                <template x-for="s in filtered" :key="tab==='containers'
+                      ? (String(s.id) + ':' + String(s.environment_id ?? '') + ':' + String(s.okd_id ?? s.okdId ?? '') + ':' + String(s.okd_pod_id ?? s.okdPodId ?? ''))
+                      : s.id">
                   <tr class="clickable-row"
                       @click="
                         tab==='containers' ? $store.nav.goService(s.id)
@@ -483,6 +505,19 @@
                           </div>
                         </div>
                       </template>
+                    </div>
+
+                    <!-- Все метрики (серым): max / last / avg / min за период -->
+                    <div class="rec-metrics-all" x-show="allMetricStats && allMetricStats.length">
+                      <div class="rec-metrics-all__title">Все метрики за период (серым)</div>
+                      <div class="rec-metrics-all__list">
+                        <template x-for="m in allMetricStats" :key="m.key">
+                          <div class="rec-metrics-all__row">
+                            <code class="rec-metrics-all__key" x-text="m.key"></code>
+                            <span class="rec-metrics-all__val" x-text="m.text"></span>
+                          </div>
+                        </template>
+                      </div>
                     </div>
                   </div>
                 </template>

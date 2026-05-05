@@ -342,7 +342,9 @@ function pageDashboard() {
     toDate: today,
     filterProduct: '',
     filterEnv: '',
-    filterInfra: '',
+    // Множественный выбор: Alpine для <select multiple> отдаёт массив.
+    // По умолчанию: OKD + VM (основные ресурсы).
+    filterInfras: ['okd', 'vm'],
 
     // Данные
     products: [], envs: [],
@@ -357,6 +359,19 @@ function pageDashboard() {
     get canAnalyze() { return !!(this.filterProduct && this.filterEnv) && !this.loading; },
     get envEnabled() { return !!this.filterProduct; },
     get infraEnabled() { return !!(this.filterProduct && this.filterEnv); },
+    infraSelectedLabel() {
+      const xs = Array.isArray(this.filterInfras) ? this.filterInfras : [];
+      const set = new Set(xs.map(x => String(x || '').toLowerCase()).filter(Boolean));
+      if (!set.size) return 'Все';
+      const order = [
+        ['okd', 'OKD'],
+        ['vm', 'VM'],
+        ['okd_container', 'Контейнеры'],
+        ['docker', 'Docker'],
+      ];
+      const labels = order.filter(([k]) => set.has(k)).map(([, l]) => l);
+      return labels.join(', ') || 'Все';
+    },
 
     STATUS_ICON: {
       add_cpu:         { icon: '▲', color: '#e53935', label: 'Увеличить CPU'     },
@@ -401,12 +416,12 @@ function pageDashboard() {
     onProductChange() {
       this.filterProduct = String(this.filterProduct || '');
       this.filterEnv = '';
-      this.filterInfra = '';
+      this.filterInfras = ['okd', 'vm'];
     },
 
     onEnvChange() {
       this.filterEnv = String(this.filterEnv || '');
-      this.filterInfra = '';
+      this.filterInfras = ['okd', 'vm'];
     },
 
     _scopeMatch(row) {
@@ -434,35 +449,43 @@ function pageDashboard() {
       }
       this.loading = true; this.results = []; this.analyzed = false;
       try {
-        const body = {
+        const selected = Array.isArray(this.filterInfras) ? this.filterInfras.map(x => String(x || '').toLowerCase()) : [];
+        const selectedSet = new Set(selected.filter(Boolean));
+        // Если пользователь снял всё — считаем, что он не фильтрует (аналог "Все").
+        const effectiveSet = selectedSet.size ? selectedSet : new Set(['okd', 'vm', 'okd_container', 'docker']);
+
+        const bodyBase = {
           from_ts: this.fromDate + 'T00:00:00',
           to_ts:   this.toDate   + 'T23:59:59',
           product_id:     this.filterProduct   ? +this.filterProduct   : null,
           environment_id: this.filterEnv       ? +this.filterEnv       : null,
-          infra_type:     this.filterInfra     || null,
         };
-        const infra = (this.filterInfra || '').toLowerCase();
 
         // 1) Контейнеры/сервисы (старый путь): /analyze
-        const needServiceAnalyze =
-          infra === '' || infra === 'okd_container' || infra === 'docker' || infra === 'keycloak';
+        const serviceInfras = ['okd_container', 'docker', 'keycloak'];
+        const selectedService = serviceInfras.filter(t => effectiveSet.has(t));
+        const needServiceAnalyze = selectedService.length > 0;
 
         // 2) Ресурсы OKD/VM: /analyze-resource (отдельный эндпоинт)
         // Чтобы не грузить всё подряд, OKD/VM добавляем при явном выборе типа
         // или когда задана область (продукт+контур).
         const hasScope = !!(this.filterProduct && this.filterEnv);
-        const needOkd = infra === 'okd' || (infra === '' && hasScope);
-        const needVm  = infra === 'vm'  || (infra === '' && hasScope);
+        const needOkd = effectiveSet.has('okd') && hasScope;
+        const needVm  = effectiveSet.has('vm')  && hasScope;
 
-        const servicePromise = needServiceAnalyze ? post('/analyze', body) : Promise.resolve([]);
+        const bodyForService =
+          selectedService.length === 1
+            ? { ...bodyBase, infra_type: selectedService[0] }
+            : { ...bodyBase, infra_type: null };
+        const servicePromise = needServiceAnalyze ? post('/analyze', bodyForService) : Promise.resolve([]);
 
         const okdTargets = needOkd ? (this.okds || []).filter(o => this._scopeMatch(o)) : [];
         const vmTargets  = needVm  ? (this.vms  || []).filter(v => this._scopeMatch(v)) : [];
 
         const okdPromises = okdTargets.map(o =>
           post('/analyze-resource', {
-            from_ts: body.from_ts,
-            to_ts: body.to_ts,
+            from_ts: bodyBase.from_ts,
+            to_ts: bodyBase.to_ts,
             infra_type: 'okd',
             okd_id: o.id,
           }).then(r => ({ okd: o, r }))
@@ -470,8 +493,8 @@ function pageDashboard() {
 
         const vmPromises = vmTargets.map(v =>
           post('/analyze-resource', {
-            from_ts: body.from_ts,
-            to_ts: body.to_ts,
+            from_ts: bodyBase.from_ts,
+            to_ts: bodyBase.to_ts,
             infra_type: 'vm',
             virtual_machine_id: v.id,
           }).then(r => ({ vm: v, r }))
@@ -535,13 +558,16 @@ function pageDashboard() {
           });
         }
 
+        // Фильтр по выбранным типам (на случай, если /analyze вернул больше, чем нужно).
+        const filteredUnified = unified.filter(x => effectiveSet.has(String(x?.infra_type || '').toLowerCase()));
+
         // Сортировка: сначала проблемные, потом по load_score
-        unified.sort((a, b) => {
+        filteredUnified.sort((a, b) => {
           if (!!a.has_issues !== !!b.has_issues) return a.has_issues ? -1 : 1;
           return (b.load_score || 0) - (a.load_score || 0);
         });
 
-        this.results = unified;
+        this.results = filteredUnified;
         this.analyzed = true;
       } catch (e) { alert('Ошибка анализа: ' + e.message); }
       this.loading = false;
@@ -622,6 +648,7 @@ function pageServices() {
         return;
       }
       // containers
+      // "Все контуры": filterEnv пустой → показываем все строки (у каждой строки есть environment_id/контур).
       this.filtered = (this.services || []).filter(s =>
         s.infra_type !== 'keycloak' &&
         (!fp || String(s.product_id ?? '') === fp) &&
@@ -648,6 +675,8 @@ function pageResourceDetail() {
     products: [], envs: [],
     charts: [],
     recommendations: [],
+    /** Полный список агрегатов метрик за период (серым, для справки). */
+    allMetricStats: [],
     hasIssues: false,
     loadScore: 0,
     loading: true,
@@ -807,6 +836,44 @@ function pageResourceDetail() {
           daily,
         };
       });
+
+      this._recomputeAllMetricStats();
+    },
+
+    _recomputeAllMetricStats() {
+      const stats = [];
+      for (const ch of this.charts || []) {
+        const vals = Object.entries(ch.daily || {})
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+          .map(([, v]) => (typeof v === 'number' ? v : Number(v)))
+          .filter((v) => Number.isFinite(v));
+        if (!vals.length) continue;
+        const min = Math.min(...vals);
+        const max = Math.max(...vals);
+        const avg = vals.reduce((s, x) => s + x, 0) / vals.length;
+        const last = vals[vals.length - 1];
+
+        const fmt = (raw) => {
+          const isMem = isMemoryMetric(ch);
+          const v = isMem ? toDisplayMemory(raw, ch.metricCoeff) : raw;
+          return Number(v).toFixed(4);
+        };
+        const unit = ch.unit ? ` ${ch.unit}` : '';
+
+        const agg = String(ch.aggregation || 'max').toLowerCase();
+        let effective = max;
+        let aggLabel = 'max';
+        if (agg === 'min') { effective = min; aggLabel = 'min'; }
+        else if (agg === 'avg') { effective = avg; aggLabel = 'avg'; }
+        else if (agg === 'last') { effective = last; aggLabel = 'last'; }
+
+        stats.push({
+          key: ch.code || ch.title || ('metric#' + ch.metricId),
+          text: `${aggLabel}: ${fmt(effective)}${unit}`,
+        });
+      }
+      stats.sort((a, b) => String(a.key).localeCompare(String(b.key), 'ru', { sensitivity: 'base' }));
+      this.allMetricStats = stats;
     },
 
     async _loadRecommendations() {
@@ -2530,7 +2597,11 @@ function pageCollectors() {
     runs: [],
     products: [],
     envs: [],
-    allServices: [],
+    // Полный список строк из /service/ (включая product_id/environment_id).
+    // Важно: не дедуплицируем по id, иначе фильтр "продукт+контур" даст неверный список контейнеров.
+    serviceViews: [],
+    // Для подписей в истории (legacy service_id): индекс по id.
+    allServicesById: new Map(),
     okds: [],
     vms: [],
     metricsForObject: [],
@@ -2585,8 +2656,8 @@ function pageCollectors() {
         return (this.okds || []).filter(o => String(o.product_id ?? '') === pid && String(o.environment_id ?? '') === eid);
       }
       // okd_container
-      return (this.allServices || []).filter(s =>
-        (s.infra_type === 'okd_container' || s.infra_type === 'docker') &&
+      return (this.serviceViews || []).filter(s =>
+        s?.infra_type === 'okd_container' &&
         String(s.product_id ?? '') === pid &&
         String(s.environment_id ?? '') === eid
       );
@@ -2684,7 +2755,7 @@ function pageCollectors() {
     serviceLabel(row) {
       // legacy: old logs could have service_id (not used anymore)
       if (row.service_id == null || row.service_id === undefined) return '—';
-      const s = this.allServices.find(x => x.id === row.service_id);
+      const s = this.allServicesById.get(row.service_id);
       return s ? `${s.code} (#${row.service_id})` : `#${row.service_id}`;
     },
     fmtTs(iso) {
@@ -2719,10 +2790,12 @@ function pageCollectors() {
         ]);
         this.products = p;
         this.envs = envList;
+        this.serviceViews = Array.isArray(sOkd) ? sOkd : [];
         const byId = new Map();
-        [...sOkd, ...sKc].forEach(s => byId.set(s.id, s));
-        this.allServices = [...byId.values()].sort((a, b) =>
-          (a.code || '').localeCompare(b.code || '', 'ru'));
+        [...(Array.isArray(sOkd) ? sOkd : []), ...(Array.isArray(sKc) ? sKc : [])].forEach((s) => {
+          if (s && s.id != null) byId.set(s.id, s);
+        });
+        this.allServicesById = byId;
         this.okds = okdList || [];
         this.vms = vmList || [];
       } catch (e) {

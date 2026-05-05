@@ -616,6 +616,42 @@ body {
 }
 .cf-select { cursor: pointer; }
 
+/* ── Multi-select combobox (checkboxes) ─────────────────────────────── */
+.combo-multi { position: relative; min-width: 180px; }
+.combo-multi__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.combo-multi__chev { color: #94a3b8; font-size: 12px; }
+.combo-multi__menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  padding: 6px;
+  z-index: 2000;
+}
+.combo-multi__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+.combo-multi__item:hover { background: #f8fafc; }
+.combo-multi__item input { width: 14px; height: 14px; }
+
 .tpl-editor {
   width: 100%; box-sizing: border-box;
   padding: 8px 10px;
@@ -796,7 +832,7 @@ body {
 canvas { padding: 12px 16px 8px; display: block; }
 
 /* ── Analyze panel ───────────────────────────────────────────────────── */
-.analyze-panel { margin-bottom: 20px; }
+.analyze-panel { margin-bottom: 20px; overflow: visible; }
 .analyze-filters {
   display: flex; gap: 12px; align-items: flex-end;
   flex-wrap: wrap; padding: 4px 16px 16px;
@@ -1207,6 +1243,14 @@ canvas { padding: 12px 16px 8px; display: block; }
 .rec-metric { font-size: 11px; color: #94a3b8; display: flex; gap: 8px; flex-wrap: wrap; }
 .rec-val { color: #64748b; }
 .rec-val b { color: #1e293b; }
+
+/* Все метрики за период (серым, под рекомендациями) */
+.rec-metrics-all { padding: 10px 16px 14px; border-top: 1px dashed #e2e8f0; margin-top: 6px; }
+.rec-metrics-all__title { font-size: 12px; font-weight: 600; color: #94a3b8; margin-bottom: 8px; }
+.rec-metrics-all__list { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.rec-metrics-all__row { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.rec-metrics-all__key { font-family: var(--font-mono); font-size: 12px; color: #94a3b8; }
+.rec-metrics-all__val { font-size: 12px; color: #94a3b8; }
 
 /* ── Rule table badges ───────────────────────────────────────────────── */
 .row-disabled td { opacity: .5; }
