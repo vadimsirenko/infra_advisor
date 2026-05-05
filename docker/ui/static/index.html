@@ -1,0 +1,2414 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0a3460">
+  <title>InfraAdvisor</title>
+  <!--
+    Шрифты и иконки грузятся с внешних CDN (Google Fonts).
+    В корпоративных сетях это может быть медленно/заблокировано, особенно при Ctrl+F5 (кэш игнорируется).
+    Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
+  -->
+  <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
+  <link rel="stylesheet" href="/app.css?v=dev-20260429-6">
+  <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
+  <script defer src="/vendor/alpine.min.js"
+          onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
+</head>
+<body x-data="shell()" x-init="init()">
+
+  <div class="layout">
+
+    <!-- ── Боковая панель ───────────────────────────────────────────── -->
+    <nav class="sidenav" :class="{ 'sidenav--collapsed': navCollapsed }" aria-label="Основное меню">
+      <div class="logo">
+        <div class="logo-mark" aria-hidden="true">
+          <span class="logo-mark__inner"></span>
+        </div>
+        <div class="logo-text-wrap">
+          <span class="logo-text">Infra</span>
+          <span class="logo-tag">Advisor</span>
+        </div>
+      </div>
+      <div class="nav-list">
+        <template x-for="group in navGroups" :key="group.id">
+          <div class="nav-section">
+            <div class="nav-section__label" x-show="!navCollapsed" x-text="group.label"></div>
+            <template x-for="item in group.items" :key="item.page">
+              <div class="nav-item"
+                   :class="{ 'nav-item--active': page === item.page }"
+                   :title="navCollapsed ? item.label : (item.hint || item.label)"
+                   role="button"
+                   tabindex="0"
+                   @keydown.enter.prevent="go(item.page)"
+                   @keydown.space.prevent="go(item.page)"
+                   @mousedown.prevent="go(item.page)">
+                <span class="material-symbols-outlined nav-sym" x-text="item.icon"></span>
+                <span class="nav-label">
+                  <span class="nav-label__text" x-text="item.label"></span>
+                  <span class="nav-label__hint" x-show="!navCollapsed" x-text="item.hint"></span>
+                </span>
+              </div>
+            </template>
+          </div>
+        </template>
+      </div>
+      <button type="button" class="nav-toggle" @mousedown.prevent="toggleNav()" :title="navCollapsed ? 'Развернуть меню' : 'Свернуть меню'" :aria-expanded="!navCollapsed">
+        <span class="material-symbols-outlined nav-toggle__icon" x-text="navCollapsed ? 'chevron_right' : 'chevron_left'"></span>
+      </button>
+    </nav>
+
+    <!-- ── Основной контент ─────────────────────────────────────────── -->
+    <div class="main-content">
+      <header class="toolbar">
+        <div class="toolbar__main">
+          <div class="toolbar__breadcrumb">
+            <span class="toolbar__crumb toolbar__crumb--muted">Обзор</span>
+            <span class="toolbar__sep" aria-hidden="true">/</span>
+            <span class="toolbar__crumb toolbar__crumb--strong" x-text="pageTitle()"></span>
+          </div>
+          <p class="toolbar__subtitle" x-text="pageSubtitle()"></p>
+        </div>
+        <div class="toolbar__aside">
+          <span class="toolbar-chip" title="Бэкенд FastAPI">REST API</span>
+        </div>
+      </header>
+
+      <!-- страница загружается -->
+      <div x-show="loading" class="page-loading">
+        <div class="spinner"></div>
+      </div>
+
+      <!-- ── Dashboard ──────────────────────────────────────────────── -->
+      <template x-if="page==='dashboard'">
+        <div x-data="pageDashboard()" x-init="load()" class="page-container page-container--dash">
+
+          <section class="dash-hero">
+            <div class="dash-hero__content">
+              <h2 class="dash-hero__title">Центр управления метриками</h2>
+              <p class="dash-hero__lead">Рекомендации по ресурсам, графики сервисов, параметры сбора Prometheus и Keycloak — в одном рабочем месте.</p>
+            </div>
+            <div class="dash-hero__glow" aria-hidden="true"></div>
+          </section>
+
+          <!-- Статистика -->
+          <div class="stats-row">
+            <div class="stat-card stat-card--glow">
+              <span class="material-symbols-outlined stat-card__icon" aria-hidden="true">dns</span>
+              <div class="stat-card__body">
+                <div class="stat-val" x-text="stats.services"></div>
+                <div class="stat-lbl">Сервисов</div>
+              </div>
+            </div>
+            <div class="stat-card stat-card--glow stat-card--accent-yellow">
+              <span class="material-symbols-outlined stat-card__icon" aria-hidden="true">show_chart</span>
+              <div class="stat-card__body">
+                <div class="stat-val" x-text="stats.metrics"></div>
+                <div class="stat-lbl">Метрик в каталоге</div>
+              </div>
+            </div>
+            <div class="stat-card stat-card--glow stat-card--accent-green">
+              <span class="material-symbols-outlined stat-card__icon" aria-hidden="true">rule</span>
+              <div class="stat-card__body">
+                <div class="stat-val" x-text="stats.rules"></div>
+                <div class="stat-lbl">Активных правил</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Фильтры анализа -->
+          <div class="card analyze-panel card--elevated">
+            <div class="card-head">
+              <span class="material-symbols-outlined card-head__icon" aria-hidden="true">travel_explore</span>
+              <div>
+                <div class="card-title card-title--inline">Анализ рекомендаций</div>
+                <p class="card-lead">Выберите период и срез по продукту или контуру — затем запустите расчёт правил.</p>
+              </div>
+            </div>
+            <div class="analyze-filters">
+              <div class="filter-group">
+                <label class="filter-label">С даты</label>
+                <input type="date" class="cf-input" x-model="fromDate">
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">По дату</label>
+                <input type="date" class="cf-input" x-model="toDate">
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Продукт</label>
+                <select class="cf-select" x-model="filterProduct" @change="onProductChange()">
+                  <option value="">Выберите</option>
+                  <template x-for="p in products" :key="p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Контур</label>
+                <select class="cf-select" x-model="filterEnv" :disabled="!envEnabled" @change="onEnvChange()">
+                  <option value="">Выберите</option>
+                  <template x-for="e in envs" :key="e.id">
+                    <option :value="e.id" x-text="e.name"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">Тип инфры</label>
+                <select class="cf-select" x-model="filterInfra" :disabled="!infraEnabled">
+                  <option value="">Все</option>
+                  <option value="okd">OKD namespace</option>
+                  <option value="okd_container">OKD контейнеры</option>
+                  <option value="vm">VM</option>
+                  <option value="docker">Docker</option>
+                </select>
+              </div>
+              <div class="filter-group filter-group--btn">
+                <label class="filter-label">&nbsp;</label>
+                <button class="btn btn-primary btn-glow" :disabled="!canAnalyze"
+                        @mousedown.prevent="analyze()">
+                  <span class="material-symbols-outlined btn__ico" x-show="!loading">play_arrow</span>
+                  <span x-show="!loading">Запустить анализ</span>
+                  <span x-show="loading" class="btn-loading">Загрузка…</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Индикатор загрузки -->
+          <div x-show="loading" class="spinner mt-16" style="margin:32px auto"></div>
+
+          <!-- Подсказка до первого анализа -->
+          <div x-show="!loading && !analyzed" class="empty-state empty-state--card mt-16">
+            <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">touch_app</span>
+            <p class="empty-state__title">Готовы к анализу</p>
+            <p class="empty-state__text">Задайте период и фильтры, затем нажмите «Запустить анализ» — появятся карточки сервисов с рекомендациями.</p>
+          </div>
+
+          <!-- Результаты: 0 рекомендаций -->
+          <div x-show="analyzed && !loading && results.length === 0" class="empty-state empty-state--card empty-state--success mt-16">
+            <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">check_circle</span>
+            <p class="empty-state__title">Нет срабатываний</p>
+            <p class="empty-state__text">За выбранный период данных нет или все сервисы в пределах нормы.</p>
+          </div>
+
+          <!-- Карточки сервисов -->
+          <div x-show="analyzed && !loading && results.length > 0" class="results-grid mt-16">
+            <template x-for="r in results" :key="r.card_key">
+              <div class="svc-card svc-card--clickable"
+                   :class="(r.has_issues ? 'svc-card--issues' : 'svc-card--ok') + ' ' + ('svc-card--t-' + String(r.infra_type || 'unknown').toLowerCase())"
+                   @click="r.kind==='container'
+                      ? $store.nav.goResource('container', r.service_id, fromDate, toDate)
+                      : $store.nav.goResource(r.resource_type, r.resource_id, fromDate, toDate)"
+                   title="Открыть карточку ресурса">
+
+                <!-- Шапка карточки -->
+                <div class="svc-card-header"
+                     :class="{ 'svc-card-header--with-icon': !!dashboardInfraIconUrl(r.infra_type) }">
+                  <img class="svc-card-type-icon"
+                       x-show="dashboardInfraIconUrl(r.infra_type)"
+                       :src="dashboardInfraIconUrl(r.infra_type)"
+                       width="28" height="28" alt="" loading="lazy" decoding="async" aria-hidden="true" />
+                  <div class="svc-card-info">
+                    <code class="code-badge" x-text="r.title_code"></code>
+                    <span x-show="r.title_name" class="svc-card-name" x-text="r.title_name"></span>
+                    <span class="badge-infra" x-text="r.infra_type || '—'"></span>
+                  </div>
+                  <div class="svc-card-meta">
+                    <span x-text="productName(r.product_id)"></span>
+                    <span class="sep">/</span>
+                    <span x-text="envName(r.environment_id)"></span>
+                  </div>
+                </div>
+
+                <!-- Индикатор загрузки -->
+                <div class="load-bar-wrap" x-show="r.load_score > 0">
+                  <div class="load-bar-label">
+                    <span>Нагрузка</span>
+                    <span x-text="r.load_score.toFixed(2)" :style="'color:'+loadColor(r.load_score)"></span>
+                  </div>
+                  <div class="load-bar">
+                    <div class="load-bar-fill"
+                         :style="'width:'+Math.min(r.load_score*50,100)+'%;background:'+loadColor(r.load_score)">
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Норма -->
+                <div x-show="!r.has_issues" class="rec-ok">✓ Нет рекомендаций за период</div>
+
+                <!-- Список рекомендаций -->
+                <div x-show="r.has_issues" class="rec-list">
+                  <template x-for="rec in r.recommendations" :key="rec.rule_id">
+                    <div class="rec-item">
+                      <span class="rec-icon"
+                            :style="'color:'+statusInfo(rec.result_status).color"
+                            x-text="statusInfo(rec.result_status).icon"></span>
+                      <div class="rec-body">
+                        <div class="rec-status"
+                             :style="'color:'+statusInfo(rec.result_status).color"
+                             x-text="statusInfo(rec.result_status).label"></div>
+                        <div class="rec-detail" x-text="rec.description"></div>
+                        <!-- Формульное правило -->
+                        <template x-if="rec.formula">
+                          <div class="rec-formula-block">
+                            <code class="rec-formula" x-text="rec.formula"></code>
+                            <span x-show="rec.formula_context && rec.formula_context.length" class="rec-ctx">
+                              <template x-for="e in (rec.formula_context || [])" :key="e.key">
+                                <span class="rec-ctx-item">
+                                  <code x-text="e.key"></code><span x-text="' = ' + formatFormulaCtxValue(e.key, e.value)"></span>
+                                </span>
+                              </template>
+                            </span>
+                          </div>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- Подсказка-переход -->
+                <div class="svc-card-goto">Открыть детали →</div>
+              </div>
+            </template>
+          </div>
+
+        </div>
+      </template>
+
+      <!-- ── Services ───────────────────────────────────────────────── -->
+      <template x-if="page==='services'">
+        <div x-data="pageServices()" x-init="load()" class="page-container">
+          <div class="page-header">
+            <h1 class="page-title">Ресурсы</h1>
+          </div>
+
+          <!-- Вкладки -->
+          <div class="tabs mt-6">
+            <button class="tab-btn" :class="{'tab-btn--active': tab==='apps'}"
+                    @mousedown.prevent="setTab('apps')">Продукты</button>
+            <button class="tab-btn" :class="{'tab-btn--active': tab==='okd'}"
+                    @mousedown.prevent="setTab('okd')">OKD</button>
+            <button class="tab-btn" :class="{'tab-btn--active': tab==='vm'}"
+                    @mousedown.prevent="setTab('vm')">Виртуальные машины</button>
+            <button class="tab-btn" :class="{'tab-btn--active': tab==='containers'}"
+                    @mousedown.prevent="setTab('containers')">Контейнеры</button>
+          </div>
+
+          <!-- Фильтры (на один меньше: только продукт + контур) -->
+          <div class="filter-row">
+            <select class="cf-select" x-model="filterProduct"
+                    @change="filterProduct=''+$event.target.value; filterEnv=''; applyFilter()">
+              <option value="">Все продукты</option>
+              <template x-for="p in products" :key="p.id">
+                <option :value="p.id" x-text="p.name"></option>
+              </template>
+            </select>
+            <template x-if="tab!=='apps'">
+              <select class="cf-select" x-model="filterEnv"
+                      :disabled="!filterProduct"
+                      @change="filterEnv=''+$event.target.value; applyFilter()">
+                <option value="">Все контуры</option>
+                <template x-for="e in envs" :key="e.id">
+                  <option :value="e.id" x-text="e.name"></option>
+                </template>
+              </select>
+            </template>
+          </div>
+
+          <div class="card">
+            <table class="data-table">
+              <thead><tr>
+                <template x-if="tab==='containers'">
+                  <th>Код</th>
+                </template>
+                <template x-if="tab==='containers'">
+                  <th>Имя</th>
+                </template>
+                <template x-if="tab==='apps'">
+                  <th>Код</th>
+                </template>
+                <template x-if="tab==='okd'">
+                  <th>OKD namespace</th>
+                </template>
+                <template x-if="tab==='vm'">
+                  <th>Наименование</th>
+                </template>
+                <th>Продукт</th>
+                <th>Контур</th>
+              </tr></thead>
+              <tbody>
+                <template x-if="filtered.length === 0">
+                  <tr><td colspan="6" class="empty-cell">Нет данных</td></tr>
+                </template>
+                <template x-for="s in filtered" :key="s.id">
+                  <tr class="clickable-row"
+                      @click="
+                        tab==='containers' ? $store.nav.goService(s.id)
+                        : tab==='okd' ? $store.nav.goResource('okd', s.id)
+                        : tab==='vm' ? $store.nav.goResource('vm', s.id)
+                        : tab==='apps' ? $store.nav.goResource('app', s.id)
+                        : null
+                      ">
+                    <template x-if="tab==='containers'">
+                      <td><code class="code-badge" x-text="s.code"></code></td>
+                    </template>
+                    <template x-if="tab==='containers'">
+                      <td x-text="s.name || '—'"></td>
+                    </template>
+                    <template x-if="tab==='apps'">
+                      <td><code class="code-badge" x-text="(productCode(s.product_id) + '-' + envCode(s.environment_id))"></code></td>
+                    </template>
+                    <template x-if="tab==='okd'">
+                      <td><code class="code-badge" x-text="s.namespace || '—'"></code></td>
+                    </template>
+                    <template x-if="tab==='vm'">
+                      <td><code class="code-badge" x-text="(s.host_name || s.ip || '—')"></code></td>
+                    </template>
+                    <td x-text="productName(s.product_id)"></td>
+                    <td x-text="envName(s.environment_id)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <!-- ── Resource Detail ─────────────────────────────────────────── -->
+      <template x-if="page==='resource-detail'">
+        <div x-data="pageResourceDetail()" x-init="load()" class="page-container">
+
+          <!-- Шапка страницы -->
+          <div class="page-header">
+            <button class="btn-back" @mousedown.prevent="$store.nav.go('services')">← Назад</button>
+            <h1 class="page-title" x-text="service ? service.code : 'Карточка ресурса'"></h1>
+            <span class="badge-infra" x-text="service?.infra_type || ''"></span>
+            <span x-show="service?.infra_type==='okd_container' && service?.replic_count!=null"
+                  class="badge-infra"
+                  title="Число реплик (по okd_pod.replic_count)"
+                  x-text="'replicas: ' + service.replic_count"></span>
+            <span x-show="service" class="svc-detail-meta">
+              <span x-text="productName(service?.product_id)"></span>
+              <span class="sep">/</span>
+              <span x-text="envName(service?.environment_id)"></span>
+            </span>
+          </div>
+
+          <!-- Начальная загрузка -->
+          <div x-show="loading" class="spinner mt-16" style="margin: 48px auto"></div>
+
+          <template x-if="!loading && service">
+
+            <div>
+              <!-- Панель выбора периода -->
+              <div class="card svc-period-panel mb-16">
+                <div class="svc-period-inner">
+                  <div class="filter-group">
+                    <label class="filter-label">Период с</label>
+                    <input type="date" class="cf-input" x-model="fromDate">
+                  </div>
+                  <div class="filter-group">
+                    <label class="filter-label">по</label>
+                    <input type="date" class="cf-input" x-model="toDate">
+                  </div>
+                  <div class="filter-group filter-group--btn">
+                    <label class="filter-label">&nbsp;</label>
+                    <button class="btn btn-primary" :disabled="reloading"
+                            @mousedown.prevent="reload()">
+                      <span x-show="!reloading">↻ Обновить</span>
+                      <span x-show="reloading">Загрузка…</span>
+                    </button>
+                  </div>
+                  <!-- Быстрые периоды -->
+                  <div class="filter-group filter-group--btn" style="flex-direction:row;align-items:flex-end;gap:6px">
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(7).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">7д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(30).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">30д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(90).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">90д</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Рекомендации -->
+              <div class="card mb-16">
+                <div class="card-title">Рекомендации за период</div>
+
+                <div x-show="reloading" class="spinner mt-16" style="margin:16px auto 20px"></div>
+
+                <template x-if="!reloading">
+                  <div>
+                    <!-- Индикатор нагрузки -->
+                    <div x-show="loadScore > 0" class="load-bar-wrap" style="padding:8px 16px 12px">
+                      <div class="load-bar-label">
+                        <span>Индекс нагрузки</span>
+                        <span x-text="loadScore.toFixed(2)" :style="'color:'+loadColor(loadScore)"></span>
+                      </div>
+                      <div class="load-bar">
+                        <div class="load-bar-fill"
+                             :style="'width:'+Math.min(loadScore*50,100)+'%;background:'+loadColor(loadScore)">
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Норма -->
+                    <div x-show="!hasIssues && recommendations.length === 0" class="rec-ok" style="padding:16px">
+                      ✓ Нет рекомендаций за выбранный период
+                    </div>
+
+                    <!-- Список рекомендаций -->
+                    <div x-show="recommendations.length > 0" class="rec-list">
+                      <template x-for="rec in recommendations" :key="rec.rule_id">
+                        <div class="rec-item">
+                          <span class="rec-icon"
+                                :style="'color:'+statusInfo(rec.result_status).color"
+                                x-text="statusInfo(rec.result_status).icon"></span>
+                          <div class="rec-body">
+                            <div class="rec-status"
+                                 :style="'color:'+statusInfo(rec.result_status).color"
+                                 x-text="statusInfo(rec.result_status).label"></div>
+                            <div class="rec-detail" x-text="rec.description"></div>
+                            <!-- Формульное правило -->
+                            <template x-if="rec.formula">
+                              <div class="rec-formula-block">
+                                <code class="rec-formula" x-text="rec.formula"></code>
+                                <span x-show="rec.formula_context && rec.formula_context.length" class="rec-ctx">
+                                  <template x-for="e in (rec.formula_context || [])" :key="e.key">
+                                    <span class="rec-ctx-item">
+                                      <code x-text="e.key"></code><span x-text="' = ' + formatFormulaCtxValue(e.key, e.value)"></span>
+                                    </span>
+                                  </template>
+                                </span>
+                              </div>
+                            </template>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Графики метрик -->
+              <div x-show="reloading" style="text-align:center;padding:24px;color:#94a3b8">Загрузка графиков…</div>
+
+              <div x-show="!reloading && charts.length === 0" class="empty-state">
+                Нет метрик за выбранный период
+              </div>
+
+              <div x-show="!reloading && charts.length > 0">
+                <div class="svc-charts-title">Метрики</div>
+                <div class="charts-grid">
+                  <template x-for="c in charts" :key="c.metricId">
+                    <div class="card">
+                      <div class="card-title">
+                        <span x-text="c.title"></span>
+                        <span x-show="c.unit" class="svc-metric-unit" x-text="c.unit"></span>
+                      </div>
+                      <canvas :id="'sc-'+c.metricId" style="max-height:200px"></canvas>
+                    </div>
+                  </template>
+                </div>
+              </div>
+
+            </div>
+          </template>
+
+          <!-- Ресурс не найден -->
+          <div x-show="!loading && !service" class="empty-state mt-16">
+            Ресурс не найден
+          </div>
+
+        </div>
+      </template>
+
+      <!-- ── Активность ────────────────────────────────────────────── -->
+      <template x-if="page==='keycloak'">
+        <div x-data="pageKeycloak()" x-init="init()" class="page-container">
+          <h1 class="page-title">Активность пользователей (Keycloak)</h1>
+
+          <!-- ── Фильтры ── -->
+          <div class="filter-row mb-8" style="flex-wrap:wrap;gap:8px">
+            <div class="filter-group">
+              <label class="filter-label">Контур <span style="color:#e53935">*</span></label>
+              <select class="cf-select" x-model="filterEnvId" style="min-width:150px">
+                <option value="">— выберите —</option>
+                <template x-for="e in envs" :key="e.id">
+                  <option :value="String(e.id)" x-text="e.name"></option>
+                </template>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">С</label>
+              <input type="date" class="cf-input" x-model="fromDate">
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">По</label>
+              <input type="date" class="cf-input" x-model="toDate">
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Метрика</label>
+              <select class="cf-select" x-model="metric">
+                <option value="login">Входы (KC_LOGIN)</option>
+                <option value="logout">Выходы (KC_LOGOUT)</option>
+                <option value="error">Ошибки входа (KC_LOGIN_ERROR)</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Пользователь</label>
+              <select class="cf-select" x-model="filterUser" style="min-width:140px">
+                <option value="">Все (уник. польз.)</option>
+                <template x-for="u in users" :key="u">
+                  <option :value="u" x-text="u"></option>
+                </template>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Продукт</label>
+              <select class="cf-select" x-model="filterProduct" style="min-width:160px">
+                <option value="">Все продукты</option>
+                <template x-for="p in uniqueProducts" :key="p">
+                  <option :value="p" x-text="p"></option>
+                </template>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">URL</label>
+              <select class="cf-select" x-model="filterUrl" style="min-width:200px">
+                <option value="">Все URL</option>
+                <template x-for="u in uniqueUrls" :key="u">
+                  <option :value="u" x-text="u"></option>
+                </template>
+              </select>
+            </div>
+            <div class="filter-group" style="align-self:flex-end">
+              <label class="filter-label">&nbsp;</label>
+              <label class="kc-checkbox-label">
+                <input type="checkbox" x-model="breakdown" style="margin-right:5px">
+                По каждому пользователю
+              </label>
+            </div>
+            <div class="filter-group" style="align-self:flex-end">
+              <button class="btn btn-primary" @click="load()"
+                      :disabled="loading || !filterEnvId">
+                <span x-show="!loading">Применить</span>
+                <span x-show="loading">…</span>
+              </button>
+            </div>
+          </div>
+
+          <div x-show="!filterEnvId" class="empty-state" style="margin-top:8px">
+            Выберите контур для отображения данных
+          </div>
+
+          <template x-if="filterEnvId">
+            <div>
+              <!-- ── Таблица 1: пивот по дням ── -->
+              <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:12px">
+                <span>
+                  Активность по дням
+                  <span x-show="breakdown"> — по каждому пользователю (1/0)</span>
+                  <span x-show="!breakdown && !filterUser"> — уникальных пользователей</span>
+                  <span x-show="!breakdown && filterUser"> — наличие активности (<span x-text="filterUser"></span>)</span>
+                </span>
+                <button class="btn btn-secondary btn-sm" @click="exportExcel()"
+                        x-show="!loading && filteredRows.length > 0"
+                        title="Выгрузить в Excel">
+                  ⬇ Excel
+                </button>
+              </div>
+
+              <!-- Легенда -->
+              <div class="kc-legend mb-8" x-show="!filterUser && !breakdown">
+                <span class="kc-dot kc-cell--high"></span> ≥10 &nbsp;
+                <span class="kc-dot kc-cell--mid"></span>  5–9 &nbsp;
+                <span class="kc-dot kc-cell--low"></span>  1–4 &nbsp;
+                <span class="kc-dot"></span> 0
+              </div>
+              <div class="kc-legend mb-8" x-show="filterUser || breakdown">
+                <span class="kc-dot kc-cell--high"></span> активен &nbsp;
+                <span class="kc-dot"></span> нет активности
+              </div>
+
+              <div x-show="loading" class="spinner mt-16"></div>
+
+              <template x-if="!loading && filteredRows.length === 0">
+                <div class="empty-state">Нет данных за выбранный период</div>
+              </template>
+
+              <template x-if="!loading && filteredRows.length > 0">
+                <div class="card kc-table-wrap mb-16">
+                  <table class="data-table kc-pivot-table">
+                    <thead>
+                      <tr>
+                        <th class="kc-th-fixed">Продукт</th>
+                        <th class="kc-th-fixed">URL</th>
+                        <th class="kc-th-fixed" x-show="breakdown">Логин</th>
+                        <template x-for="d in dates" :key="d">
+                          <th class="kc-th-date" x-text="shortDate(d)"></th>
+                        </template>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="row in filteredRows" :key="rowKey(row)">
+                        <tr>
+                          <td class="kc-td-fixed" x-text="row.product_name"></td>
+                          <td class="kc-td-fixed kc-url" x-text="row.url"></td>
+                          <td class="kc-td-fixed" x-show="breakdown" x-text="row.user_name"></td>
+                          <template x-for="d in dates" :key="d">
+                            <td class="kc-cell" :class="cellColor(rowDayValue(row, d))">
+                              <span x-show="rowDayValue(row, d) > 0" x-text="rowDayValue(row, d)"></span>
+                              <span x-show="!rowDayValue(row, d)" class="kc-zero">—</span>
+                            </td>
+                          </template>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </template>
+
+              <!-- ── Таблица 2: пользователи за период ── -->
+              <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:12px">
+                <span>Пользователи с активностью за период</span>
+                <button class="btn btn-secondary btn-sm" @click="exportExcel()"
+                        x-show="!loadingSum && filteredSummary.length > 0"
+                        title="Выгрузить обе таблицы в Excel">
+                  ⬇ Excel
+                </button>
+              </div>
+              <div x-show="loadingSum" class="spinner mt-8"></div>
+
+              <template x-if="!loadingSum && filteredSummary.length === 0">
+                <div class="empty-state">Нет данных</div>
+              </template>
+
+              <template x-if="!loadingSum && filteredSummary.length > 0">
+                <div class="card">
+                  <table class="data-table">
+                    <colgroup>
+                      <col style="width:200px">
+                      <col style="width:220px">
+                      <col>
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th>Продукт</th>
+                        <th>URL</th>
+                        <th>Пользователи</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="row in filteredSummary" :key="row.service_id">
+                        <tr>
+                          <td x-text="row.product_name"></td>
+                          <td class="kc-url" x-text="row.url"></td>
+                          <td>
+                            <div class="kc-user-list">
+                              <template x-for="u in row.users" :key="u">
+                                <span class="kc-user-badge" x-text="u"></span>
+                              </template>
+                              <span x-show="row.users.length === 0" class="kc-zero">—</span>
+                            </div>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </template>
+
+      <!-- ── Templates ──────────────────────────────────────────────── -->
+      <template x-if="page==='templates'">
+        <div x-data="pageTemplates()" x-init="loadFilters()" class="page-container">
+          <h1 class="page-title">Параметры сбора метрик</h1>
+
+          <div class="tabs mt-6">
+            <button class="tab-btn" :class="tab==='apps' ? 'tab-btn--active' : ''"
+                    @mousedown.prevent="setTab('apps')">Продукты</button>
+            <button class="tab-btn" :class="tab==='okd' ? 'tab-btn--active' : ''"
+                    @mousedown.prevent="setTab('okd')">OKD</button>
+            <button class="tab-btn" :class="tab==='vm' ? 'tab-btn--active' : ''"
+                    @mousedown.prevent="setTab('vm')">Виртуальные машины</button>
+            <button class="tab-btn" :class="tab==='containers' ? 'tab-btn--active' : ''"
+                    @mousedown.prevent="setTab('containers')">Контейнеры</button>
+          </div>
+
+          <div class="filter-row">
+            <div class="filter-group">
+              <label class="filter-label">Продукт</label>
+              <select class="cf-select" x-model="filterProduct"
+                @change="onProductChanged($event.target.value)">
+                <option value="">Все</option>
+                <template x-for="p in products" :key="p.id">
+                  <option :value="p.id" x-text="p.name"></option>
+                </template>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Контур</label>
+              <select class="cf-select" x-model="filterEnv"
+                :disabled="!filterProduct"
+                @change="onEnvChanged($event.target.value)">
+                <option value="">Все</option>
+                <template x-for="e in envs" :key="e.id">
+                  <option :value="e.id" x-text="e.name"></option>
+                </template>
+              </select>
+            </div>
+            <template x-if="tab!=='apps'">
+              <div class="filter-group flex-1">
+                <label class="filter-label" x-text="targetLabel()"></label>
+                <select class="cf-select" x-model="filterTarget"
+                        :disabled="!(filterProduct && filterEnv)"
+                        @change="loadRows($event.target.value)">
+                  <option value="">— выберите —</option>
+                  <template x-for="t in filteredTargets()" :key="t.key">
+                    <option :value="t.key" x-text="t.label"></option>
+                  </template>
+                </select>
+              </div>
+            </template>
+          </div>
+
+          <!-- Легенда -->
+          <div x-show="tab==='apps' ? !(filterProduct && filterEnv) : !filterTarget" class="legend-hint">
+            <span class="legend-dot default"></span> Серый — шаблон по умолчанию
+            &nbsp;&nbsp;
+            <span class="legend-dot override"></span> Синий — индивидуальный шаблон
+          </div>
+
+          <!-- Таблица -->
+          <div x-show="rows.length > 0" class="card mt-8">
+            <table class="data-table tpl-table">
+              <thead><tr>
+                <th style="width:190px">Метрика</th>
+                <th>Запрос</th>
+                <th style="width:120px">Источник</th>
+                <th style="width:110px"></th>
+              </tr></thead>
+              <tbody>
+                <template x-for="row in rows" :key="row.metric.id">
+                  <tr :class="row.editMode ? 'row-edit' : (row.isOverride ? 'row-override' : 'row-default')">
+                    <!-- Метрика (всегда видна) -->
+                    <td>
+                      <div class="metric-name" x-text="row.metric.name"></div>
+                      <code class="code-sm" x-text="row.metric.code"></code>
+                    </td>
+                    <!-- Шаблон / редактор -->
+                    <td :colspan="row.editMode ? 2 : 1">
+                      <div x-show="!row.editMode">
+                        <pre class="tpl-pre" :class="row.isOverride ? '' : 'tpl-pre--default'"
+                             x-text="fmtJson(row.displayTemplate)"></pre>
+                      </div>
+                      <div x-show="row.editMode">
+                        <textarea class="json-ta" rows="6"
+                                  x-model="row.editJson"
+                                  @input="validateJson(row)"
+                                  spellcheck="false"></textarea>
+                        <div x-show="row.jsonError" class="json-error" x-text="row.jsonError"></div>
+                        <!-- Справка по переменным подстановки -->
+                        <div class="vars-hint">
+                          <span class="vars-hint__title">Переменные подстановки:</span>
+                          <template x-for="v in varsHint" :key="v.name">
+                            <span class="vars-hint__item">
+                              <code x-text="v.name"></code>
+                              <span class="vars-hint__eq">=</span>
+                              <span class="vars-hint__val" x-text="v.value"></span>
+                            </span>
+                          </template>
+                        </div>
+                        <div class="edit-actions">
+                          <button class="btn btn-primary" :disabled="!!row.jsonError || saving"
+                                  @mousedown.prevent="saveTpl(row)">Сохранить</button>
+                          <button class="btn" @mousedown.prevent="row.editMode=false">Отмена</button>
+                        </div>
+                      </div>
+                    </td>
+                    <!-- Источник (только в режиме просмотра) -->
+                    <td x-show="!row.editMode">
+                      <span x-show="row.isOverride"  class="src-badge src-override">Свой</span>
+                      <span x-show="!row.isOverride" class="src-badge src-default">По умолчанию</span>
+                    </td>
+                    <!-- Действия -->
+                    <td class="row-actions">
+                      <span x-show="!row.editMode">
+                        <button class="btn-icon" title="Редактировать" @mousedown.prevent="startEdit(row)">✎</button>
+                        <button x-show="row.isOverride" class="btn-icon btn-warn"
+                                title="Сбросить к умолчанию" @mousedown.prevent="resetTpl(row)">↺</button>
+                        <button x-show="tab==='containers' && row.config" class="btn-icon btn-warn"
+                                title="Удалить конфиг" @mousedown.prevent="deleteCfg(row)">✕</button>
+                      </span>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <!-- ── Журнал сбора (коллекторы) ───────────────────────────────── -->
+      <template x-if="page==='collectors'">
+        <div x-data="pageCollectors()" x-init="initPage()" class="page-container">
+          <h1 class="page-title">Журнал запусков коллекторов</h1>
+
+          <div class="card collector-launch-card">
+            <div class="collector-launch-head">
+              <div class="collector-launch-head-text">
+                <h2 class="collector-launch-title">Запуск сбора</h2>
+                <p class="collector-launch-lead">
+                  <strong>Собрать все</strong> — по списку <em>групп</em> (как в «Проверке» / API <code>/collector/groups</code>) создаётся несколько записей в журнале со статусом «в очереди»; сам сбор делает фоновый воркер приложения. Ответ API приходит сразу.
+                  <br>
+                  <strong>Запустить сбор</strong> — точечный запуск по фильтрам ниже (тоже ставится в очередь и обрабатывается воркером). Долгие операции — в фоне.
+                </p>
+              </div>
+              <span x-show="running" x-cloak class="collector-launch-badge"
+                    title="Запрос может длиться несколько минут. Не закрывайте вкладку.">Выполняется</span>
+            </div>
+
+            <div class="collector-launch-body">
+              <section class="collector-launch-section" aria-labelledby="collector-params-label">
+                <div class="collector-launch-section-head">
+                  <h3 id="collector-params-label" class="collector-launch-section-label">Параметры</h3>
+                  <div class="collector-launch-preset-row" role="group" aria-label="Быстрые пресеты периода">
+                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
+                            @mousedown.prevent="setYesterday()">
+                      Вчера
+                    </button>
+                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
+                            @mousedown.prevent="setPresetPeriod(3)">
+                      3 дня
+                    </button>
+                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
+                            @mousedown.prevent="setPresetPeriod(7)">
+                      7 дней
+                    </button>
+                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
+                            @mousedown.prevent="setPresetPeriod(14)">
+                      14 дней
+                    </button>
+                  </div>
+                </div>
+
+                <div class="collector-launch-grid collector-launch-grid--params-v2">
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-type">Коллектор</label>
+                    <select id="collector-run-type" class="cf-select" x-model="runCollector">
+                      <option value="prometheus">prometheus</option>
+                      <option value="keycloak">keycloak</option>
+                      <option value="docker">docker</option>
+                    </select>
+                  </div>
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-from">С</label>
+                    <input id="collector-run-from" type="date" class="cf-input cf-input--date" x-model="runFromDate">
+                  </div>
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-to">По</label>
+                    <input id="collector-run-to" type="date" class="cf-input cf-input--date" x-model="runToDate">
+                  </div>
+                  <div class="filter-group collector-launch-field collector-launch-field--actions">
+                    <label class="filter-label" for="collector-run-scheduled-all">Массовый сбор</label>
+                    <div class="collector-launch-actions">
+                      <button id="collector-run-scheduled-all" type="button" class="btn btn-primary collector-launch-submit"
+                              title="POST /collector/run-scheduled: все enabled Prometheus-задачи за период С/По"
+                              :disabled="!canRunScheduledAll" @mousedown.prevent="startScheduledAll()">
+                        <span x-show="!running">Собрать все</span>
+                        <span x-show="running">Выполняется…</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="collector-launch-section" aria-labelledby="collector-scope-label">
+                <div class="collector-launch-section-head">
+                  <h3 id="collector-scope-label" class="collector-launch-section-label">Фильтры запуска</h3>
+                </div>
+                <p class="collector-launch-section-desc">
+                  Зависимые фильтры: Продукт → Контур → Тип инфраструктуры → Объект → Метрика.
+                </p>
+
+                <div class="collector-launch-grid collector-launch-grid--scope">
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-product">Продукт</label>
+                    <select id="collector-run-product" class="cf-select" x-model="runProductId" @change="onProductChange()">
+                      <option value="">Выберите продукт</option>
+                      <template x-for="p in products" :key="p.id">
+                        <option :value="String(p.id)" x-text="p.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-env">Контур</label>
+                    <select id="collector-run-env" class="cf-select" x-model="runEnvId" :disabled="!envEnabled" @change="onEnvChange()">
+                      <option value="">Выберите контур</option>
+                      <template x-for="e in envs" :key="e.id">
+                        <option :value="String(e.id)" x-text="e.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="filter-group collector-launch-field">
+                    <label class="filter-label" for="collector-run-infra">Тип инфраструктуры</label>
+                    <select id="collector-run-infra" class="cf-select" x-model="runInfraType" :disabled="!infraEnabled" @change="onInfraChange()">
+                      <option value="">Выберите тип</option>
+                      <option value="okd">OKD</option>
+                      <option value="vm">VM</option>
+                      <option value="okd_container">Контейнеры</option>
+                    </select>
+                  </div>
+                  <div class="filter-group collector-launch-field collector-launch-field--grow">
+                    <label class="filter-label" for="collector-run-object">Объект</label>
+                    <select id="collector-run-object" class="cf-select" x-model="runObjectId" :disabled="!objectEnabled" @change="onObjectChange()">
+                      <option value="">Все объекты (по фильтрам выше)</option>
+                      <template x-for="o in objectsForRun" :key="o.id">
+                        <option :value="String(o.id)" x-text="objectLabel(o)"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="filter-group collector-launch-field collector-launch-field--grow collector-launch-metric-actions-wrap">
+                    <label class="filter-label" for="collector-run-metric">Метрика</label>
+                    <div class="collector-launch-metric-actions-row">
+                      <select id="collector-run-metric" class="cf-select collector-launch-metric-select-flex"
+                              x-model="runMetricId" :disabled="!metricEnabled">
+                        <option value="">Все enabled метрики объекта</option>
+                        <template x-for="m in metricsForObject" :key="m.metric_id">
+                          <option :value="String(m.metric_id)" x-text="m.metric_name"></option>
+                        </template>
+                      </select>
+                      <div class="collector-launch-actions collector-launch-actions--metric-line">
+                        <button type="button" class="btn btn-primary collector-launch-submit"
+                                :disabled="!canStartRun" @mousedown.prevent="startRun()">
+                          <span x-show="!running">Запустить сбор</span>
+                          <span x-show="running">Выполняется…</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" :disabled="running || loading"
+                                @mousedown.prevent="load()">
+                          Обновить историю
+                        </button>
+                        <button type="button" class="btn btn-secondary" :disabled="running || loading"
+                                @mousedown.prevent="resetRunFilters()">
+                          Сбросить
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+            </div>
+          </div>
+
+          <div x-show="err" class="error-bar collector-run-error">
+            <span x-text="err"></span>
+          </div>
+
+          <div class="card">
+            <div class="card-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <span>История</span>
+              <div class="filter-group" style="margin:0">
+                <label class="filter-label">Строк</label>
+                <select class="cf-select" style="min-width:72px" x-model.number="limit" @change="load()">
+                  <option :value="25">25</option>
+                  <option :value="50">50</option>
+                  <option :value="100">100</option>
+                </select>
+              </div>
+              <button class="btn btn-sm" :disabled="loading" @mousedown.prevent="load()">Обновить</button>
+            </div>
+            <div x-show="loading" class="spinner" style="margin:24px auto"></div>
+            <div x-show="!loading" class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Коллектор</th>
+                    <th>Источник</th>
+                    <th>Дней</th>
+                    <th>Продукт</th>
+                    <th>Контур</th>
+                    <th>Тип</th>
+                    <th>Объект</th>
+                    <th>Метрика</th>
+                    <th>Период (даты)</th>
+                    <th>Старт</th>
+                    <th>Конец обхода</th>
+                    <th>Завершён</th>
+                    <th>Статус</th>
+                    <th title="Строк в metrics">Серв.</th>
+                    <th title="Строк в app_metrics">App</th>
+                    <th>Ошибка</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="row in runs" :key="row.id">
+                    <tr>
+                      <td x-text="row.id"></td>
+                      <td><code class="code-badge" x-text="row.collector_type"></code></td>
+                      <td x-text="row.trigger_source"></td>
+                      <td x-text="row.days"></td>
+                      <td class="desc-cell" style="font-size:12px" x-text="productLabel(row)"></td>
+                      <td class="desc-cell" style="font-size:12px" x-text="environmentLabel(row)"></td>
+                      <td><code class="code-badge" x-text="row.infra_type || '—'"></code></td>
+                      <td class="desc-cell" style="font-size:12px" x-text="row.virtual_machine_id || row.okd_id || row.container_id || '—'"></td>
+                      <td class="desc-cell" style="font-size:12px" x-text="row.metric_id || '—'"></td>
+                      <td><span x-text="fmtDate(row.date_slice_from)"></span> — <span x-text="fmtDate(row.date_slice_to)"></span></td>
+                      <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.started_at)"></td>
+                      <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.iteration_finished_at)"></td>
+                      <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.completed_at)"></td>
+                      <td><span :class="statusClass(row.status)" x-text="row.status"></span></td>
+                      <td x-text="row.service_metrics_count"></td>
+                      <td x-text="row.app_metrics_count"></td>
+                      <td class="desc-cell" style="max-width:220px;font-size:11px" x-text="row.error_message || '—'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <p x-show="!loading && runs.length===0" class="hint" style="padding:16px;color:#94a3b8">
+                Нет записей. Выполните <code>python seed_dev_data.py</code> (демо-журнал) или запустите коллектор.
+              </p>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- ── Проверка запросов (источники коллекторов) ───────────────── -->
+      <template x-if="page==='collector-test'">
+        <div x-data="pageCollectorTest()" x-init="init()" class="page-container collector-probe-page">
+          <h1 class="page-title">Проверка запросов</h1>
+          <p class="collector-probe-intro">
+            Выполнение запроса к внешнему источнику с теми же базовыми URL и учётными данными, что у коллектора в окружении приложения.
+            Ответ показывается целиком (в т.ч. большие JSON).
+          </p>
+          <div x-show="uiLoadErr" class="error-bar" style="margin-bottom:12px">
+            <span x-text="uiLoadErr"></span>
+          </div>
+
+          <div class="card collector-probe-card">
+            <div class="collector-probe-toolbar">
+              <div class="filter-group collector-probe-type">
+                <label class="filter-label" for="probe-collector-type">Сборщик</label>
+                <select id="probe-collector-type" class="cf-select" x-model="testCollector" @change="onCollectorChange()">
+                  <option value="prometheus">prometheus</option>
+                  <option value="keycloak">keycloak</option>
+                  <option value="docker">docker</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-primary" :disabled="loading" @mousedown.prevent="runProbe()">
+                <span x-show="!loading">Выполнить</span>
+                <span x-show="loading">Запрос…</span>
+              </button>
+            </div>
+            <pre class="collector-probe-hint" x-text="hint()"></pre>
+
+            <label class="filter-label collector-probe-label" for="probe-payload">Запрос</label>
+            <textarea id="probe-payload" class="collector-probe-textarea collector-probe-textarea--request"
+                      x-model="payload" rows="8" spellcheck="false"
+                      placeholder="PromQL, JSON или путь Keycloak — см. подсказку выше"></textarea>
+
+            <div x-show="err" class="error-bar" style="margin-top:12px">
+              <span x-text="err"></span>
+            </div>
+
+            <div class="collector-probe-out-head" x-show="responseMeta || responseBody">
+              <span class="filter-label" style="margin:0">Ответ</span>
+              <span class="collector-probe-meta" x-text="responseMeta"></span>
+            </div>
+            <pre class="collector-probe-response" x-show="responseBody" x-text="responseBody" role="region" aria-label="Тело ответа"></pre>
+            <p x-show="!responseBody && !loading && !err" class="hint collector-probe-empty">
+              Результат появится здесь после «Выполнить».
+            </p>
+          </div>
+        </div>
+      </template>
+
+      <!-- ── Config ──────────────────────────────────────────────────── -->
+      <template x-if="page==='config'">
+        <div x-data="pageConfig()" x-init="load()" class="page-container">
+          <div class="config-page-head">
+            <h1 class="page-title config-page-head__title">Конфигурация</h1>
+            <div class="config-page-head__actions">
+              <input type="file" x-ref="csvImportInput" accept=".csv,text/csv,text/plain" style="display:none"
+                     @change="onCsvImportChange($event)">
+              <button type="button" class="btn btn-secondary"
+                      title="Скачать CSV в формате импорта: все OKD и ВМ по продуктам и контурам"
+                      @mousedown.prevent="downloadInfraCsvExport()">
+                Экспорт в CSV…
+              </button>
+              <button type="button" class="btn btn-secondary" :disabled="importingCsv || editingId==='new'"
+                      title="Формат: колонки product_code; product_name; kontur; type; name (разделитель «;»)"
+                      @mousedown.prevent="openCsvImportPicker()">
+                <span x-show="!importingCsv">Импорт из CSV…</span>
+                <span x-show="importingCsv">Импорт…</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Вкладки -->
+          <div class="tabs">
+            <template x-for="t in tabs" :key="t.id">
+              <button class="tab-btn" :class="{'tab-btn--active': tab===t.id}"
+                      @mousedown.prevent="tab=t.id; editingId=null; editingServiceKey=null; expandedOkdId=null; expandedVmId=null; form={}">
+                <span x-text="t.label"></span>
+              </button>
+            </template>
+          </div>
+
+          <!-- Ошибка -->
+          <div x-show="err" class="error-bar">
+            <span x-text="err"></span>
+            <button class="btn-icon" @mousedown.prevent="err=''">✕</button>
+          </div>
+
+          <!-- ── Продукты ── -->
+          <div x-show="tab==='products'">
+            <div class="tab-toolbar tab-toolbar--actions">
+              <button class="btn btn-primary" :disabled="editingId==='new'"
+                      @mousedown.prevent="startNew()">+ Добавить продукт</button>
+            </div>
+            <p x-show="csvImportHint" class="csv-import-hint" x-text="csvImportHint"></p>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr>
+                  <th style="width:28px"></th>
+                  <th>Код</th><th>Наименование</th>
+                  <th style="width:80px">Контуры</th><th></th>
+                </tr></thead>
+                <tbody>
+                  <tr x-show="editingId==='new'" class="row-edit">
+                    <td></td>
+                    <td><input class="cf-input" x-model="form.code" placeholder="Код"></td>
+                    <td><input class="cf-input" x-model="form.name" placeholder="Наименование"></td>
+                    <td></td>
+                    <td class="row-actions">
+                      <button class="btn-icon btn-ok" @mousedown.prevent="save('product')">✓</button>
+                      <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                    </td>
+                  </tr>
+                </tbody>
+                <template x-for="p in products" :key="p.id">
+                  <tbody>
+                    <tr :class="editingId === p.id ? 'row-edit' : (expandedProductId===p.id ? 'row-expanded' : '')">
+                      <td style="text-align:center;padding:0 4px">
+                        <button class="btn-expand"
+                                :class="expandedProductId===p.id ? 'btn-expand--open' : ''"
+                                title="Контуры продукта"
+                                @mousedown.prevent="toggleProductExpand(p.id)">▶</button>
+                      </td>
+                      <td>
+                        <code class="code-badge" x-show="editingId !== p.id" x-text="p.code"></code>
+                        <input class="cf-input" x-show="editingId === p.id" x-model="form.code">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== p.id" x-text="p.name"></span>
+                        <input class="cf-input" x-show="editingId === p.id" x-model="form.name">
+                      </td>
+                      <td style="text-align:center">
+                        <span x-show="editingId !== p.id"
+                              class="badge-infra"
+                              x-text="productActiveEnvCount(p.id) + ' / ' + envs.length"
+                              style="font-size:11px"></span>
+                      </td>
+                      <td class="row-actions">
+                        <span x-show="editingId !== p.id">
+                          <button class="btn-icon" @mousedown.prevent="startEdit(p)">✎</button>
+                          <button class="btn-icon btn-warn" @mousedown.prevent="del('product', p.id)">✕</button>
+                        </span>
+                        <span x-show="editingId === p.id">
+                          <button class="btn-icon btn-ok" @mousedown.prevent="save('product')">✓</button>
+                          <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                        </span>
+                      </td>
+                    </tr>
+
+                    <tr x-show="expandedProductId === p.id" class="metrics-panel-row">
+                      <td colspan="5" style="padding:0">
+                        <div class="metrics-panel">
+                          <div class="metrics-panel-header">
+                            <span>Контуры продукта <strong x-text="p.name"></strong> — Keycloak realm (инфраструктура OKD/VM — вкладки «OKD» и «Виртуальные машины»)</span>
+                            <button class="btn btn-sm btn-ok" :disabled="savingEnvs"
+                                    @mousedown.prevent="saveProductEnvs(p.id)">
+                              <span x-show="!savingEnvs">Сохранить</span>
+                              <span x-show="savingEnvs">…</span>
+                            </button>
+                          </div>
+                          <table class="data-table" style="margin:0">
+                            <thead><tr>
+                              <th style="width:40px">Активен</th>
+                              <th>Контур</th>
+                              <th>Keycloak Realm</th>
+                            </tr></thead>
+                            <template x-for="e in envs" :key="e.id">
+                              <tbody>
+                                <tr>
+                                  <td style="text-align:center">
+                                    <input type="checkbox"
+                                           :checked="(productEnvDraftFor(p.id)[e.id] || {}).active"
+                                           @change="productEnvDraftFor(p.id)[e.id].active = $event.target.checked">
+                                  </td>
+                                  <td>
+                                    <span class="code-badge" x-text="e.code"></span>
+                                    <span x-text="' ' + e.name" style="color:#666;font-size:12px"></span>
+                                  </td>
+                                  <td>
+                                    <input class="cf-input"
+                                           :disabled="!(productEnvDraftFor(p.id)[e.id] || {}).active"
+                                           :value="(productEnvDraftFor(p.id)[e.id] || {}).keycloak_realm || ''"
+                                           @input="productEnvDraftFor(p.id)[e.id].keycloak_realm = $event.target.value"
+                                           placeholder="my-realm">
+                                  </td>
+                                </tr>
+                                <template x-if="pecConfigId(p.id, e.id) && pecMetrics[pecConfigId(p.id, e.id)]">
+                                  <tr>
+                                    <td colspan="3" style="padding:0;background:#f8fafc">
+                                      <div class="metrics-panel" style="margin:0;border-radius:0;border-left:3px solid #6366f1">
+                                        <div class="metrics-panel-header" style="background:#eef2ff">
+                                          <span style="color:#4f46e5;font-weight:600">Keycloak метрики — <span x-text="e.name"></span></span>
+                                        </div>
+                                        <div x-show="(pecMetrics[pecConfigId(p.id, e.id)] || []).length === 0"
+                                             class="metrics-panel-loading">
+                                          Нет keycloak-метрик в каталоге
+                                        </div>
+                                        <table class="metrics-inner-table"
+                                               x-show="(pecMetrics[pecConfigId(p.id, e.id)] || []).length > 0">
+                                          <thead>
+                                            <tr>
+                                              <th style="width:28px"></th>
+                                              <th>Метрика</th><th>Код</th><th>Единица</th>
+                                              <th style="width:90px;text-align:center">Включена</th>
+                                            </tr>
+                                          </thead>
+                                          <template x-for="m in (pecMetrics[pecConfigId(p.id, e.id)] || [])" :key="m.metric_id">
+                                            <tbody>
+                                              <tr :class="m.enabled ? '' : 'metric-disabled'">
+                                                <!-- Кнопка раскрытия шаблона -->
+                                                <td style="text-align:center;padding:0 4px">
+                                                  <button class="btn-expand"
+                                                          :class="expandedPecMetricId === (pecConfigId(p.id,e.id)+'_'+m.metric_id) ? 'btn-expand--open' : ''"
+                                                          title="Шаблон запроса"
+                                                          @mousedown.prevent="togglePecMetricExpand(pecConfigId(p.id,e.id), m.metric_id)">▶</button>
+                                                </td>
+                                                <td x-text="m.metric_name"></td>
+                                                <td><code class="code-badge code-sm" x-text="m.metric_code"></code></td>
+                                                <td x-text="m.metric_unit || '—'"></td>
+                                                <td style="text-align:center">
+                                                  <button class="toggle-btn"
+                                                          :class="m.enabled ? 'toggle-btn--on' : 'toggle-btn--off'"
+                                                          :disabled="togglingPecMetric === (pecConfigId(p.id,e.id)+'_'+m.metric_id)"
+                                                          @mousedown.prevent="togglePecMetric(pecConfigId(p.id,e.id), m.metric_id, m.enabled)"
+                                                          :title="m.enabled ? 'Отключить' : 'Включить'">
+                                                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                                  </button>
+                                                </td>
+                                              </tr>
+                                              <!-- Строка редактора шаблона -->
+                                              <tr x-show="expandedPecMetricId === (pecConfigId(p.id,e.id)+'_'+m.metric_id)"
+                                                  class="metrics-panel-row">
+                                                <td colspan="5" style="padding:0">
+                                                  <div class="metrics-panel" style="margin:0;border-radius:0">
+                                                    <div class="metrics-panel-header">
+                                                      <span>Шаблон запроса — <code x-text="m.metric_code"></code></span>
+                                                      <div style="display:flex;gap:8px;align-items:center">
+                                                        <span x-show="pecMetricIsOverride(pecConfigId(p.id,e.id), m.metric_id)"
+                                                              class="src-badge src-override">Свой</span>
+                                                        <span x-show="!pecMetricIsOverride(pecConfigId(p.id,e.id), m.metric_id)"
+                                                              class="src-badge src-default">По умолчанию</span>
+                                                        <!-- Кнопки режима чтения -->
+                                                        <template x-if="editingPecMetricId !== (pecConfigId(p.id,e.id)+'_'+m.metric_id)">
+                                                          <div style="display:flex;gap:6px">
+                                                            <button class="btn btn-sm btn-warn"
+                                                                    x-show="pecMetricIsOverride(pecConfigId(p.id,e.id), m.metric_id)"
+                                                                    @mousedown.prevent="resetPecMetricTpl(pecConfigId(p.id,e.id), m.metric_id)">
+                                                              ↺ Сбросить
+                                                            </button>
+                                                            <button class="btn btn-sm"
+                                                                    @mousedown.prevent="enterPecEdit(pecConfigId(p.id,e.id), m.metric_id)">
+                                                              ✎ Редактировать
+                                                            </button>
+                                                          </div>
+                                                        </template>
+                                                        <!-- Кнопки режима редактирования -->
+                                                        <template x-if="editingPecMetricId === (pecConfigId(p.id,e.id)+'_'+m.metric_id)">
+                                                          <div style="display:flex;gap:6px">
+                                                            <button class="btn btn-sm"
+                                                                    @mousedown.prevent="cancelPecEdit(pecConfigId(p.id,e.id), m.metric_id)">
+                                                              Отмена
+                                                            </button>
+                                                            <button class="btn btn-sm btn-ok"
+                                                                    :disabled="savingPecTpl"
+                                                                    @mousedown.prevent="savePecMetricTpl(pecConfigId(p.id,e.id), m.metric_id)">
+                                                              <span x-show="!savingPecTpl">Сохранить</span>
+                                                              <span x-show="savingPecTpl">…</span>
+                                                            </button>
+                                                          </div>
+                                                        </template>
+                                                      </div>
+                                                    </div>
+                                                    <div style="padding:8px 12px">
+                                                      <!-- Режим чтения: шаблон с подставленным realm -->
+                                                      <template x-if="editingPecMetricId !== (pecConfigId(p.id,e.id)+'_'+m.metric_id)">
+                                                        <pre class="tpl-preview"
+                                                             x-text="resolvePecTpl(effectivePecTpl(pecConfigId(p.id,e.id), m.metric_id), productEnvDraftFor(p.id)[e.id]?.keycloak_realm) || '— шаблон не задан —'"></pre>
+                                                      </template>
+                                                      <!-- Режим редактирования: raw шаблон с плейсхолдерами -->
+                                                      <template x-if="editingPecMetricId === (pecConfigId(p.id,e.id)+'_'+m.metric_id)">
+                                                        <div>
+                                                          <textarea class="tpl-editor"
+                                                            :value="pecMetricTplDraft[pecConfigId(p.id,e.id)+'_'+m.metric_id] || ''"
+                                                            @input="pecMetricTplDraft[pecConfigId(p.id,e.id)+'_'+m.metric_id] = $event.target.value; pecMetricTplErr[pecConfigId(p.id,e.id)+'_'+m.metric_id] = ''"
+                                                            placeholder='{"event_type": "LOGIN", "url_template": "/admin/realms/{realm}/events"}'
+                                                            rows="5"
+                                                            spellcheck="false"
+                                                          ></textarea>
+                                                          <div x-show="pecMetricTplErr[pecConfigId(p.id,e.id)+'_'+m.metric_id]"
+                                                               style="color:#e53935;font-size:12px;margin-top:4px"
+                                                               x-text="pecMetricTplErr[pecConfigId(p.id,e.id)+'_'+m.metric_id]"></div>
+                                                          <div class="vars-hint" style="margin-top:6px">
+                                                            <span class="vars-hint__title">Переменные подстановки:</span>
+                                                            <span class="vars-hint__item"
+                                                                  :title="'keycloak_realm = ' + (productEnvDraftFor(p.id)[e.id]?.keycloak_realm || '—')">
+                                                              <code>{realm}</code>
+                                                              <span class="vars-hint__eq">=</span>
+                                                              <span class="vars-hint__val"
+                                                                    x-text="productEnvDraftFor(p.id)[e.id]?.keycloak_realm || '—'"></span>
+                                                            </span>
+                                                          </div>
+                                                        </div>
+                                                      </template>
+                                                    </div>
+                                                  </div>
+                                                </td>
+                                              </tr>
+                                            </tbody>
+                                          </template>
+                                        </table>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                </template>
+                              </tbody>
+                            </template>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Контуры (перенесено в Справочники) ── -->
+          <div x-show="false" style="display:none">
+            <div class="tab-toolbar">
+              <button class="btn btn-primary" :disabled="editingId==='new'"
+                      @mousedown.prevent="startNew()">+ Добавить контур</button>
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr><th>Код</th><th>Название</th><th></th></tr></thead>
+                <tbody>
+                  <tr x-show="editingId==='new'" class="row-edit">
+                    <td><input class="cf-input" x-model="form.code" placeholder="prod / test / dev"></td>
+                    <td><input class="cf-input" x-model="form.name" placeholder="Продуктивный"></td>
+                    <td class="row-actions">
+                      <button class="btn-icon btn-ok" @mousedown.prevent="save('environment')">✓</button>
+                      <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                    </td>
+                  </tr>
+                  <template x-for="e in envs" :key="e.id">
+                    <tr :class="editingId === e.id ? 'row-edit' : ''">
+                      <td>
+                        <code class="code-badge" x-show="editingId !== e.id" x-text="e.code"></code>
+                        <input class="cf-input" x-show="editingId === e.id" x-model="form.code">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== e.id" x-text="e.name"></span>
+                        <input class="cf-input" x-show="editingId === e.id" x-model="form.name">
+                      </td>
+                      <td class="row-actions">
+                        <span x-show="editingId !== e.id">
+                          <button class="btn-icon" @mousedown.prevent="startEdit(e)">✎</button>
+                          <button class="btn-icon btn-warn" @mousedown.prevent="del('environment', e.id)">✕</button>
+                        </span>
+                        <span x-show="editingId === e.id">
+                          <button class="btn-icon btn-ok" @mousedown.prevent="save('environment')">✓</button>
+                          <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                        </span>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Контейнеры OKD (okd_pod; метрики каталога — okd_container) ── -->
+          <div x-show="tab==='services'">
+                      <div class="config-model-hint" style="margin-bottom:16px;padding:12px 14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;font-size:13px;color:#1e3a5f;line-height:1.5">
+              <strong>Контейнер OKD</strong> — поля <code>код</code> и <code>имя</code>, а также <code>product_id</code>. Привязка к кластеру OKD — через <code>okd_pod</code>.
+              Активность метрик задаётся на уровне контейнера и действует на <strong>все контуры</strong> продукта. Метрики при раскрытии — только типа <code>okd_container</code>.
+            </div>
+            <div class="tab-toolbar tab-toolbar--filters">
+              <div class="cfg-filters">
+                <select class="cf-select" x-model="svcFilterProduct" style="min-width:160px">
+                  <option value="">Все продукты</option>
+                  <template x-for="p in products" :key="p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+                <input class="cf-input" x-model="svcFilterName"
+                       placeholder="Поиск по коду / имени…" style="min-width:200px">
+                <span class="cfg-filter-count" x-text="filteredConfigServices.length + ' из ' + services.length"></span>
+                <button class="btn btn-sm"
+                        x-show="svcFilterProduct || svcFilterName"
+                        @mousedown.prevent="svcFilterProduct=''; svcFilterName=''">
+                  ✕ Сбросить
+                </button>
+              </div>
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr>
+                  <th style="width:28px"></th>
+                  <th>Код</th>
+                  <th>Имя</th>
+                  <th>Продукт</th>
+                  <th></th>
+                </tr></thead>
+                <tbody>
+                  <template x-if="filteredConfigServices.length === 0 && services.length > 0">
+                    <tr><td colspan="5" class="empty-cell">Нет контейнеров, соответствующих фильтру</td></tr>
+                  </template>
+                </tbody>
+                <template x-for="s in filteredConfigServices" :key="svcContextKey(s)">
+                  <tbody>
+                      <tr :class="expandedSvcKey===svcContextKey(s) ? 'row-expanded' : ''">
+                        <td style="text-align:center;padding:0 4px">
+                          <button class="btn-expand"
+                                  :class="expandedSvcKey===svcContextKey(s) ? 'btn-expand--open' : ''"
+                                  :title="expandedSvcKey===svcContextKey(s) ? 'Скрыть метрики' : 'Метрики okd_container'"
+                                  @mousedown.prevent="toggleExpand(s)">▶</button>
+                        </td>
+                        <td>
+                          <code class="code-badge" x-text="s.code"></code>
+                        </td>
+                        <td>
+                          <span x-text="s.name || '—'"></span>
+                        </td>
+                        <td>
+                          <span x-text="productName(s.product_id)"></span>
+                        </td>
+                        <td class="row-actions">
+                          <span class="muted" style="font-size:12px;color:#64748b">метрики →</span>
+                        </td>
+                      </tr>
+
+                      <tr x-show="expandedSvcKey === svcContextKey(s)" class="metrics-panel-row">
+                        <td colspan="5" style="padding:0">
+                          <div class="metrics-panel">
+                            <div class="metrics-panel-header">
+                              <span>Метрики <code>okd_container</code> — <code x-text="s.code"></code></span>
+                              <button class="btn btn-sm"
+                                      @mousedown.prevent="initMetrics(s.id)"
+                                      title="Создать container_collect_config для метрик okd_container">
+                                ⟳ Синхронизировать
+                              </button>
+                            </div>
+
+                            <div x-show="!svcMetrics[s.id]" class="metrics-panel-loading">Загрузка…</div>
+                            <div x-show="svcMetrics[s.id] && svcMetrics[s.id].length === 0" class="metrics-panel-loading">
+                              Нет метрик типа <code>okd_container</code> в каталоге
+                            </div>
+
+                            <table class="metrics-inner-table"
+                                   x-show="svcMetrics[s.id] && svcMetrics[s.id].length > 0">
+                              <thead>
+                                <tr>
+                                  <th>Метрика</th><th>Код</th><th>Единица</th>
+                                  <th style="width:90px;text-align:center">Включена</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <template x-for="m in (svcMetrics[s.id] || [])" :key="m.metric_id">
+                                  <tr :class="m.enabled ? '' : 'metric-disabled'">
+                                    <td x-text="m.metric_name"></td>
+                                    <td><code class="code-badge code-sm" x-text="m.metric_code"></code></td>
+                                    <td x-text="m.metric_unit || '—'"></td>
+                                    <td style="text-align:center">
+                                      <button class="toggle-btn"
+                                              :class="m.enabled ? 'toggle-btn--on' : 'toggle-btn--off'"
+                                              :disabled="togglingMetric === ''+s.id+'_'+m.metric_id"
+                                              @mousedown.prevent="toggleMetric(s.id, m.metric_id, m.enabled)"
+                                              :title="m.enabled ? 'Отключить' : 'Включить'">
+                                        <span class="toggle-track">
+                                          <span class="toggle-thumb"></span>
+                                        </span>
+                                      </button>
+                                    </td>
+                                  </tr>
+                                </template>
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── OKD (метрики типа okd) ── -->
+          <div x-show="tab==='okd'">
+            <div class="tab-toolbar tab-toolbar--filters" style="flex-wrap:wrap;gap:10px">
+              <div class="cfg-filters">
+                <select class="cf-select" x-model="okdFilterProduct" style="min-width:160px">
+                  <option value="">Все продукты</option>
+                  <template x-for="p in products" :key="'okdf-'+p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+                <select class="cf-select" x-model="okdFilterEnv" style="min-width:140px">
+                  <option value="">Все контуры</option>
+                  <template x-for="e in envs" :key="'okde-'+e.id">
+                    <option :value="e.id" x-text="e.name"></option>
+                  </template>
+                </select>
+                <span class="cfg-filter-count" x-text="filteredOkdRows.length + ' из ' + okdRows.length"></span>
+                <button class="btn btn-sm" x-show="okdFilterProduct || okdFilterEnv"
+                        @mousedown.prevent="okdFilterProduct=''; okdFilterEnv=''">✕ Сбросить</button>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" :class="showNewOkdForm ? 'btn-ok' : ''"
+                      @mousedown.prevent="showNewOkdForm = !showNewOkdForm">
+                + Добавить OKD
+              </button>
+            </div>
+            <div class="card" x-show="showNewOkdForm" style="margin-bottom:12px">
+              <div class="config-model-hint" style="margin:12px 14px;font-size:13px">
+                Привязка к паре <strong>продукт + контур</strong> (таблица <code>product_environment</code>).
+                Если конфигурации ещё нет, она будет создана; namespace должен быть уникален в рамках этой пары.
+              </div>
+              <div style="padding:0 14px 14px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+                <div>
+                  <div class="filter-label">Продукт</div>
+                  <select class="cf-select" :class="{ 'cf-field--error': okdCreateErrFields.product_id }"
+                          x-model="newOkdForm.product_id" style="min-width:200px">
+                    <option value="">— продукт —</option>
+                    <template x-for="p in products" :key="'nokd-p-'+p.id">
+                      <option :value="String(p.id)" x-text="p.name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div>
+                  <div class="filter-label">Контур</div>
+                  <select class="cf-select" :class="{ 'cf-field--error': okdCreateErrFields.environment_id }"
+                          x-model="newOkdForm.environment_id" style="min-width:180px">
+                    <option value="">— контур —</option>
+                    <template x-for="e in envs" :key="'nokd-e-'+e.id">
+                      <option :value="String(e.id)" x-text="e.name + ' (' + e.code + ')'"></option>
+                    </template>
+                  </select>
+                </div>
+                <div style="flex:1;min-width:200px">
+                  <div class="filter-label">Namespace OKD</div>
+                  <input class="cf-input" :class="{ 'cf-field--error': okdCreateErrFields.namespace }"
+                         x-model="newOkdForm.namespace" placeholder="например inplan-dev">
+                </div>
+                <button type="button" class="btn btn-sm btn-ok" :disabled="saving"
+                        @mousedown.prevent="saveNewOkd()">Создать</button>
+                <button type="button" class="btn btn-sm"
+                        @mousedown.prevent="showNewOkdForm=false; okdCreateErrFields={}; newOkdForm={product_id:'',environment_id:'',namespace:''}">
+                  Отмена
+                </button>
+              </div>
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr>
+                  <th style="width:28px"></th>
+                  <th>Namespace</th><th>Контур</th><th>Продукт</th>
+                  <th style="width:120px;text-align:right">Действия</th>
+                </tr></thead>
+                <tbody>
+                  <template x-if="filteredOkdRows.length === 0">
+                    <tr><td colspan="5" class="empty-cell">Нет записей OKD — создайте через «+ Добавить OKD» или конфигурацию продукта</td></tr>
+                  </template>
+                </tbody>
+                <template x-for="o in filteredOkdRows" :key="'okdrow-'+o.id">
+                  <tbody>
+                    <tr :class="expandedOkdId === o.id ? 'row-expanded' : ''">
+                      <td style="text-align:center;padding:0 4px">
+                        <button type="button" class="btn-expand" :class="expandedOkdId===o.id ? 'btn-expand--open' : ''"
+                                :disabled="editingOkdId === o.id"
+                                @mousedown.prevent="toggleOkdExpand(o.id)">▶</button>
+                      </td>
+                      <td>
+                        <template x-if="editingOkdId !== o.id">
+                          <code class="code-badge" x-text="o.namespace || '—'"></code>
+                        </template>
+                        <template x-if="editingOkdId === o.id">
+                          <input class="cf-input" style="min-width:180px" x-model="okdEditNamespace"
+                                 @keydown.enter.prevent="saveOkdEdit(o.id)">
+                        </template>
+                      </td>
+                      <td x-text="envName(o.environment_id)"></td>
+                      <td x-text="productName(o.product_id)"></td>
+                      <td class="row-actions" style="text-align:right;white-space:nowrap">
+                        <template x-if="editingOkdId !== o.id">
+                          <span>
+                            <button type="button" class="btn-icon" title="Изменить namespace"
+                                    @mousedown.prevent="beginEditOkd(o)">✎</button>
+                            <button type="button" class="btn-icon btn-warn" title="Удалить OKD и привязки сервисов (okd_pod)"
+                                    @mousedown.prevent="deleteOkd(o)">✕</button>
+                          </span>
+                        </template>
+                        <template x-if="editingOkdId === o.id">
+                          <span>
+                            <button type="button" class="btn-icon btn-ok" :disabled="saving"
+                                    @mousedown.prevent="saveOkdEdit(o.id)">✓</button>
+                            <button type="button" class="btn-icon" @mousedown.prevent="cancelEditOkd()">✕</button>
+                          </span>
+                        </template>
+                      </td>
+                    </tr>
+                    <tr x-show="expandedOkdId === o.id" class="metrics-panel-row">
+                      <td colspan="5" style="padding:0">
+                        <div class="metrics-panel">
+                          <div class="metrics-panel-header">
+                            <span>Метрики <code>okd</code> — namespace <code x-text="o.namespace"></code></span>
+                            <button class="btn btn-sm" @mousedown.prevent="initOkdMetrics(o.id)">⟳ Синхронизировать</button>
+                          </div>
+                          <div x-show="!okdMetrics[o.id]" class="metrics-panel-loading">Загрузка…</div>
+                          <div x-show="okdMetrics[o.id] && okdMetrics[o.id].length === 0" class="metrics-panel-loading">Нет метрик типа okd в каталоге</div>
+                          <table class="metrics-inner-table" x-show="okdMetrics[o.id] && okdMetrics[o.id].length > 0">
+                            <thead><tr><th>Метрика</th><th>Код</th><th>Единица</th><th style="width:90px;text-align:center">Включена</th></tr></thead>
+                            <tbody>
+                              <template x-for="m in (okdMetrics[o.id] || [])" :key="m.metric_id">
+                                <tr :class="m.enabled ? '' : 'metric-disabled'">
+                                  <td x-text="m.metric_name"></td>
+                                  <td><code class="code-badge code-sm" x-text="m.metric_code"></code></td>
+                                  <td x-text="m.metric_unit || '—'"></td>
+                                  <td style="text-align:center">
+                                    <button class="toggle-btn" :class="m.enabled ? 'toggle-btn--on' : 'toggle-btn--off'"
+                                            :disabled="togglingOkdMetric === ''+o.id+'_'+m.metric_id"
+                                            @mousedown.prevent="toggleOkdMetric(o.id, m.metric_id, m.enabled)">
+                                      <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              </template>
+                            </tbody>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Виртуальные машины (метрики vm) ── -->
+          <div x-show="tab==='vms'">
+            <div class="tab-toolbar tab-toolbar--filters" style="flex-wrap:wrap;gap:10px">
+              <div class="cfg-filters">
+                <select class="cf-select" x-model="vmFilterProduct" style="min-width:160px">
+                  <option value="">Все продукты</option>
+                  <template x-for="p in products" :key="'vmfp-'+p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+                <select class="cf-select" x-model="vmFilterEnv" style="min-width:140px">
+                  <option value="">Все контуры</option>
+                  <template x-for="e in envs" :key="'vmfe-'+e.id">
+                    <option :value="e.id" x-text="e.name"></option>
+                  </template>
+                </select>
+                <span class="cfg-filter-count" x-text="filteredVmRows.length + ' из ' + vmRows.length"></span>
+                <button class="btn btn-sm" x-show="vmFilterProduct || vmFilterEnv"
+                        @mousedown.prevent="vmFilterProduct=''; vmFilterEnv=''">✕ Сбросить</button>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" :class="showNewVmForm ? 'btn-ok' : ''"
+                      @mousedown.prevent="showNewVmForm = !showNewVmForm">
+                + Добавить ВМ
+              </button>
+            </div>
+            <div class="card" x-show="showNewVmForm" style="margin-bottom:12px">
+              <div class="config-model-hint" style="margin:12px 14px;font-size:13px">
+                Запись привязывается к паре <strong>продукт + контур</strong>. При отсутствии конфигурации продукта-контура она будет создана.
+              </div>
+              <div style="padding:0 14px 14px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+                <div>
+                  <div class="filter-label">Продукт</div>
+                  <select class="cf-select" :class="{ 'cf-field--error': vmCreateErrFields.product_id }"
+                          x-model="newVmForm.product_id" style="min-width:200px">
+                    <option value="">— продукт —</option>
+                    <template x-for="p in products" :key="'nvm-p-'+p.id">
+                      <option :value="String(p.id)" x-text="p.name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div>
+                  <div class="filter-label">Контур</div>
+                  <select class="cf-select" :class="{ 'cf-field--error': vmCreateErrFields.environment_id }"
+                          x-model="newVmForm.environment_id" style="min-width:180px">
+                    <option value="">— контур —</option>
+                    <template x-for="e in envs" :key="'nvm-e-'+e.id">
+                      <option :value="String(e.id)" x-text="e.name + ' (' + e.code + ')'"></option>
+                    </template>
+                  </select>
+                </div>
+                <div>
+                  <div class="filter-label">Host name</div>
+                  <input class="cf-input" :class="{ 'cf-field--error': vmCreateErrFields.host_ip }"
+                         style="min-width:160px" x-model="newVmForm.host_name" placeholder="hostname">
+                </div>
+                <div>
+                  <div class="filter-label">IP</div>
+                  <input class="cf-input" :class="{ 'cf-field--error': vmCreateErrFields.host_ip }"
+                         style="min-width:140px" x-model="newVmForm.ip" placeholder="10.x.x.x">
+                </div>
+                <button type="button" class="btn btn-sm btn-ok" :disabled="saving"
+                        @mousedown.prevent="saveNewVm()">Создать</button>
+                <button type="button" class="btn btn-sm"
+                        @mousedown.prevent="showNewVmForm=false; vmCreateErrFields={}; newVmForm={product_id:'',environment_id:'',host_name:'',ip:''}">
+                  Отмена
+                </button>
+              </div>
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr>
+                  <th style="width:28px"></th>
+                  <th>Host name</th><th>IP</th><th>Контур</th><th>Продукт</th>
+                  <th style="width:120px;text-align:right">Действия</th>
+                </tr></thead>
+                <tbody>
+                  <template x-if="filteredVmRows.length === 0">
+                    <tr><td colspan="6" class="empty-cell">Нет записей ВМ — добавьте через «+ Добавить ВМ»</td></tr>
+                  </template>
+                </tbody>
+                <template x-for="v in filteredVmRows" :key="'vmrow-'+v.id">
+                  <tbody>
+                    <tr :class="expandedVmId === v.id ? 'row-expanded' : ''">
+                      <td style="text-align:center;padding:0 4px">
+                        <button type="button" class="btn-expand" :class="expandedVmId===v.id ? 'btn-expand--open' : ''"
+                                :disabled="editingVmId === v.id"
+                                @mousedown.prevent="toggleVmExpand(v.id)">▶</button>
+                      </td>
+                      <td>
+                        <template x-if="editingVmId !== v.id"><span x-text="v.host_name || '—'"></span></template>
+                        <template x-if="editingVmId === v.id">
+                          <input class="cf-input" style="min-width:140px" x-model="vmEditForm.host_name" placeholder="hostname">
+                        </template>
+                      </td>
+                      <td>
+                        <template x-if="editingVmId !== v.id">
+                          <code class="code-badge code-sm" x-text="v.ip || '—'"></code>
+                        </template>
+                        <template x-if="editingVmId === v.id">
+                          <input class="cf-input" style="min-width:120px" x-model="vmEditForm.ip" placeholder="IP">
+                        </template>
+                      </td>
+                      <td x-text="envName(v.environment_id)"></td>
+                      <td x-text="productName(v.product_id)"></td>
+                      <td class="row-actions" style="text-align:right;white-space:nowrap">
+                        <template x-if="editingVmId !== v.id">
+                          <span>
+                            <button type="button" class="btn-icon" title="Редактировать"
+                                    @mousedown.prevent="beginEditVm(v)">✎</button>
+                            <button type="button" class="btn-icon btn-warn" title="Удалить ВМ и конфиги сбора метрик"
+                                    @mousedown.prevent="deleteVm(v)">✕</button>
+                          </span>
+                        </template>
+                        <template x-if="editingVmId === v.id">
+                          <span>
+                            <button type="button" class="btn-icon btn-ok" :disabled="saving"
+                                    @mousedown.prevent="saveVmEdit(v.id)">✓</button>
+                            <button type="button" class="btn-icon" @mousedown.prevent="cancelEditVm()">✕</button>
+                          </span>
+                        </template>
+                      </td>
+                    </tr>
+                    <tr x-show="expandedVmId === v.id" class="metrics-panel-row">
+                      <td colspan="6" style="padding:0">
+                        <div class="metrics-panel">
+                          <div class="metrics-panel-header">
+                            <span>Метрики <code>vm</code> — <span x-text="v.host_name || v.ip"></span></span>
+                            <button class="btn btn-sm" @mousedown.prevent="initVmMetrics(v.id)">⟳ Синхронизировать</button>
+                          </div>
+                          <div x-show="!vmMetrics[v.id]" class="metrics-panel-loading">Загрузка…</div>
+                          <div x-show="vmMetrics[v.id] && vmMetrics[v.id].length === 0" class="metrics-panel-loading">Нет метрик типа vm в каталоге</div>
+                          <table class="metrics-inner-table" x-show="vmMetrics[v.id] && vmMetrics[v.id].length > 0">
+                            <thead><tr><th>Метрика</th><th>Код</th><th>Единица</th><th style="width:90px;text-align:center">Включена</th></tr></thead>
+                            <tbody>
+                              <template x-for="m in (vmMetrics[v.id] || [])" :key="m.metric_id">
+                                <tr :class="m.enabled ? '' : 'metric-disabled'">
+                                  <td x-text="m.metric_name"></td>
+                                  <td><code class="code-badge code-sm" x-text="m.metric_code"></code></td>
+                                  <td x-text="m.metric_unit || '—'"></td>
+                                  <td style="text-align:center">
+                                    <button class="toggle-btn" :class="m.enabled ? 'toggle-btn--on' : 'toggle-btn--off'"
+                                            :disabled="togglingVmMetric === ''+v.id+'_'+m.metric_id"
+                                            @mousedown.prevent="toggleVmMetric(v.id, m.metric_id, m.enabled)">
+                                      <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              </template>
+                            </tbody>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Каталог метрик ── -->
+          <div x-show="tab==='catalog'">
+            <div class="tab-toolbar tab-toolbar--filters">
+              <button class="btn btn-primary" :disabled="editingId==='new'"
+                      @mousedown.prevent="startNew({infra_type:'okd_container',aggregation:'max',handler_type:'prometheus',metric_coeff:1})">+ Добавить метрику</button>
+              <div class="cfg-filters">
+                <select class="cf-select" x-model="catFilterInfra" style="min-width:140px">
+                  <option value="">Все типы</option>
+                  <option value="okd">okd (namespace)</option>
+                  <option value="okd_container">okd_container (containers)</option>
+                  <option value="vm">vm</option>
+                  <option value="docker">docker</option>
+                  <option value="keycloak">keycloak</option>
+                </select>
+                <input class="cf-input" x-model="catFilterCode"
+                       placeholder="Поиск по коду…" style="min-width:180px">
+                <span class="cfg-filter-count" x-text="filteredCatalog.length + ' из ' + catalog.length"></span>
+                <button class="btn btn-sm"
+                        x-show="catFilterInfra || catFilterCode"
+                        @mousedown.prevent="catFilterInfra=''; catFilterCode=''">✕ Сбросить</button>
+              </div>
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead><tr>
+                  <th style="width:28px"></th>
+                  <th>Код</th><th>Название</th><th>Инфра</th><th>Единица</th>
+                  <th title="Целое ≥ 1. Делитель сырого значения этой метрики в UI и в формулах; число задаётся в каталоге (например 1024² для байт → МиБ)">Коэф. метрики</th>
+                  <th>Агрегация</th><th>Обработчик</th><th>Описание</th><th></th>
+                </tr></thead>
+                <tbody>
+                  <tr x-show="editingId==='new'" class="row-edit">
+                    <td></td>
+                    <td><input class="cf-input" x-model="form.code" placeholder="CPU_USAGE"></td>
+                    <td><input class="cf-input" x-model="form.name" placeholder="Название"></td>
+                    <td>
+                      <select class="cf-select" x-model="form.infra_type">
+                        <option value="okd">okd (namespace)</option>
+                        <option value="okd_container">okd_container (containers)</option>
+                        <option value="vm">vm</option>
+                        <option value="docker">docker</option>
+                        <option value="keycloak">keycloak</option>
+                      </select>
+                    </td>
+                    <td><input class="cf-input" x-model="form.unit" placeholder="cores"></td>
+                    <td><input class="cf-input" type="number" min="1" step="1" x-model.number="form.metric_coeff" placeholder="1" title="Целое ≥ 1"></td>
+                    <td>
+                      <select class="cf-select" x-model="form.aggregation">
+                        <template x-for="a in AGGREGATIONS" :key="a.value">
+                          <option :value="a.value" x-text="a.value"></option>
+                        </template>
+                      </select>
+                    </td>
+                    <td>
+                      <select class="cf-select" x-model="form.handler_type">
+                        <template x-for="h in HANDLER_TYPES" :key="h.value">
+                          <option :value="h.value" x-text="h.value"></option>
+                        </template>
+                      </select>
+                    </td>
+                    <td><input class="cf-input" x-model="form.description"></td>
+                    <td class="row-actions">
+                      <button class="btn-icon btn-ok" @mousedown.prevent="save('catalog')">✓</button>
+                      <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                    </td>
+                  </tr>
+                </tbody>
+                <template x-for="m in filteredCatalog" :key="m.id">
+                  <tbody>
+                    <!-- Основная строка -->
+                    <tr :class="editingId === m.id ? 'row-edit' : (expandedCatalogId===m.id ? 'row-expanded' : '')">
+                      <td style="text-align:center;padding:0 4px">
+                        <button class="btn-expand"
+                                :class="expandedCatalogId===m.id ? 'btn-expand--open' : ''"
+                                title="Запрос"
+                                @mousedown.prevent="toggleCatalogExpand(m.id)">▶</button>
+                      </td>
+                      <td>
+                        <code class="code-badge" x-show="editingId !== m.id" x-text="m.code"></code>
+                        <input class="cf-input" x-show="editingId === m.id" x-model="form.code">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== m.id" x-text="m.name"></span>
+                        <input class="cf-input" x-show="editingId === m.id" x-model="form.name">
+                      </td>
+                      <td>
+                        <span class="badge-infra" x-show="editingId !== m.id" x-text="m.infra_type||'—'"></span>
+                        <select class="cf-select" x-show="editingId === m.id" x-model="form.infra_type">
+                          <option value="okd">okd (namespace)</option>
+                          <option value="okd_container">okd_container (containers)</option>
+                          <option value="vm">vm</option>
+                          <option value="docker">docker</option>
+                          <option value="keycloak">keycloak</option>
+                        </select>
+                      </td>
+                      <td>
+                        <span x-show="editingId !== m.id" x-text="m.unit"></span>
+                        <input class="cf-input" x-show="editingId === m.id" x-model="form.unit">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== m.id" x-text="m.metric_coeff ?? 1"></span>
+                        <input class="cf-input" type="number" min="1" step="1" x-show="editingId === m.id" x-model.number="form.metric_coeff" title="Целое ≥ 1">
+                      </td>
+                      <td>
+                        <span class="badge-agg" x-show="editingId !== m.id" x-text="m.aggregation || 'max'"></span>
+                        <select class="cf-select" x-show="editingId === m.id" x-model="form.aggregation">
+                          <template x-for="a in AGGREGATIONS" :key="a.value">
+                            <option :value="a.value" x-text="a.value"></option>
+                          </template>
+                        </select>
+                      </td>
+                      <td>
+                        <span class="badge-handler" x-show="editingId !== m.id" x-text="m.handler_type || '—'"></span>
+                        <select class="cf-select" x-show="editingId === m.id" x-model="form.handler_type">
+                          <template x-for="h in HANDLER_TYPES" :key="h.value">
+                            <option :value="h.value" x-text="h.value"></option>
+                          </template>
+                        </select>
+                      </td>
+                      <td>
+                        <span class="desc-cell" x-show="editingId !== m.id" x-text="m.description"></span>
+                        <input class="cf-input" x-show="editingId === m.id" x-model="form.description">
+                      </td>
+                      <td class="row-actions">
+                        <span x-show="editingId !== m.id">
+                          <button class="btn-icon" @mousedown.prevent="startEdit(m)">✎</button>
+                          <button class="btn-icon btn-warn" @mousedown.prevent="del('catalog', m.id)">✕</button>
+                        </span>
+                        <span x-show="editingId === m.id">
+                          <button class="btn-icon btn-ok" @mousedown.prevent="save('catalog')">✓</button>
+                          <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
+                        </span>
+                      </td>
+                    </tr>
+
+                    <!-- Панель редактирования шаблона -->
+                    <tr x-show="expandedCatalogId === m.id" class="metrics-panel-row">
+                      <td colspan="9" style="padding:0">
+                        <div class="metrics-panel">
+                          <div class="metrics-panel-header">
+                            <span>Запрос по умолчанию —
+                              <code x-text="m.code"></code>
+                            </span>
+                            <div style="display:flex;gap:8px;align-items:center">
+                              <button class="btn btn-sm"
+                                      @mousedown.prevent="catalogTplDraft[m.id] = ''; catalogTplErr[m.id] = ''"
+                                      title="Очистить шаблон">✕ Очистить</button>
+                              <button class="btn btn-sm btn-ok"
+                                      :disabled="savingTpl"
+                                      @mousedown.prevent="saveCatalogTpl(m.id)">
+                                <span x-show="!savingTpl">Сохранить</span>
+                                <span x-show="savingTpl">…</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div style="padding:8px 12px">
+                            <div style="font-size:11px;color:#64748b;margin-bottom:6px">
+                              JSON-объект с параметрами запроса к источнику данных. Используется как шаблон при создании collect-config для сервиса.
+                            </div>
+                            <textarea
+                              class="tpl-editor"
+                              :value="catalogTplDraft[m.id] || ''"
+                              @input="catalogTplDraft[m.id] = $event.target.value; catalogTplErr[m.id] = ''"
+                              placeholder='{"promql": "...", "step": "1d"}'
+                              rows="8"
+                              spellcheck="false"
+                            ></textarea>
+                            <div x-show="catalogTplErr[m.id]"
+                                 style="color:#e53935;font-size:12px;margin-top:4px"
+                                 x-text="catalogTplErr[m.id]"></div>
+                            <!-- Справка по переменным подстановки -->
+                            <div class="vars-hint" style="margin-top:6px">
+                              <span class="vars-hint__title">Переменные подстановки:</span>
+                              <template x-for="v in catalogTemplateVars(m.infra_type)" :key="v.name">
+                                <span class="vars-hint__item" :title="v.desc">
+                                  <code x-text="v.name"></code>
+                                  <span class="vars-hint__desc" x-text="v.desc"></span>
+                                </span>
+                              </template>
+                            </div>
+                            <div x-show="!m.default_request_template && !(catalogTplDraft[m.id] || '').trim()"
+                                 style="color:#94a3b8;font-size:12px;margin-top:4px">
+                              Шаблон не задан
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Правила рекомендаций ── -->
+          <div x-show="tab==='rules'">
+            <div class="tab-toolbar tab-toolbar--filters">
+              <button class="btn btn-primary" :disabled="editingId==='new'"
+                      @mousedown.prevent="startNew({infra_type:'okd',enabled:true,priority:100,result_status:'add_cpu'})">
+                + Добавить правило
+              </button>
+              <div class="cfg-filters">
+                <select class="cf-select" x-model="ruleFilterInfra" style="min-width:130px">
+                  <option value="">Все типы</option>
+                  <option value="okd">okd (namespace)</option>
+                  <option value="okd_container">okd_container (containers)</option>
+                  <option value="vm">vm</option>
+                  <option value="docker">docker</option>
+                  <option value="keycloak">keycloak</option>
+                </select>
+                <input class="cf-input" x-model="ruleFilterName"
+                       placeholder="Поиск по названию…" style="min-width:180px">
+                <input class="cf-input" x-model="ruleFilterMetric"
+                       placeholder="Метрика в формуле (CPU_USAGE…)" style="min-width:200px">
+                <span class="cfg-filter-count" x-text="filteredRules.length + ' из ' + rules.length"></span>
+                <button class="btn btn-sm"
+                        x-show="ruleFilterInfra || ruleFilterName || ruleFilterMetric"
+                        @mousedown.prevent="ruleFilterInfra=''; ruleFilterName=''; ruleFilterMetric=''">✕ Сбросить</button>
+              </div>
+            </div>
+
+            <!-- Форма создания нового правила -->
+            <div x-show="editingId==='new'" class="card rule-edit-card mb-8">
+              <div class="rule-edit-grid">
+                <div class="rule-edit-field">
+                  <label class="filter-label">Название</label>
+                  <input class="cf-input" x-model="form.name" placeholder="OKD: высокая загрузка CPU">
+                </div>
+                <div class="rule-edit-field">
+                  <label class="filter-label">Инфра-тип</label>
+                  <select class="cf-select" x-model="form.infra_type">
+                    <option value="okd">okd (namespace)</option>
+                    <option value="okd_container">okd_container (containers)</option>
+                    <option value="vm">vm</option>
+                    <option value="docker">docker</option>
+                    <option value="keycloak">keycloak</option>
+                  </select>
+                </div>
+                <div class="rule-edit-field">
+                  <label class="filter-label">Рекомендация</label>
+                  <select class="cf-select" x-model="form.result_status">
+                    <template x-for="s in STATUSES" :key="s.value">
+                      <option :value="s.value" x-text="s.label"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="rule-edit-field rule-edit-field--sm">
+                  <label class="filter-label">Приоритет</label>
+                  <input class="cf-input" type="number" min="1" max="100" x-model="form.priority" placeholder="100">
+                </div>
+                <div class="rule-edit-field rule-edit-field--sm rule-edit-field--center">
+                  <label class="filter-label">Включено</label>
+                  <input type="checkbox" class="rule-checkbox" x-model="form.enabled">
+                </div>
+              </div>
+              <div class="rule-formula-row">
+                <div class="rule-formula-col">
+                  <label class="filter-label">
+                    Формула
+                    <span class="rule-formula-hint">используйте коды метрик как переменные, например: <code>CPU_USAGE / CPU_LIMITS &gt; 0.85</code></span>
+                  </label>
+                  <textarea class="cf-input rule-formula-ta" rows="2"
+                            x-model="form.formula"
+                            placeholder="CPU_USAGE / CPU_LIMITS > 0.85"
+                            spellcheck="false"></textarea>
+                </div>
+                <div class="rule-metric-hint">
+                  <div class="rule-metric-hint-title">Метрики для <b x-text="form.infra_type || '…'"></b></div>
+                  <template x-for="m in catalogForInfra(form.infra_type)" :key="m.id">
+                    <div class="rule-metric-hint-row">
+                      <code class="code-badge code-sm" x-text="m.code"></code>
+                      <span class="badge-agg badge-agg--sm" x-text="m.aggregation || 'max'"></span>
+                      <span class="rule-metric-hint-unit" x-text="m.unit || ''"></span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+              <div class="rule-edit-field">
+                <label class="filter-label">Описание</label>
+                <input class="cf-input" x-model="form.description" placeholder="Текст рекомендации для пользователя">
+              </div>
+              <div class="edit-actions mt-8">
+                <button class="btn btn-primary" :disabled="saving" @mousedown.prevent="save('rule')">Сохранить</button>
+                <button class="btn" @mousedown.prevent="cancelEdit()">Отмена</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <table class="data-table">
+                <colgroup>
+                  <col><!-- Название -->
+                  <col style="width:80px"><!-- Инфра -->
+                  <col><!-- Формула -->
+                  <col style="width:130px"><!-- Рекомендация -->
+                  <col style="width:60px"><!-- Приор. -->
+                  <col style="width:50px"><!-- Вкл -->
+                  <col style="width:80px"><!-- Действия -->
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Название</th>
+                    <th>Инфра</th>
+                    <th>Формула</th>
+                    <th>Рекомендация</th>
+                    <th>Приор.</th>
+                    <th>Вкл</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <template x-for="r in filteredRules" :key="r.id">
+                  <tbody>
+                    <tr :class="r.enabled ? '' : 'row-disabled'">
+                      <td x-text="r.name"></td>
+                      <td><span class="badge-infra" x-text="r.infra_type"></span></td>
+                      <td>
+                        <code class="rule-formula-cell" x-text="r.formula || '—'"></code>
+                      </td>
+                      <td x-text="statusLabel(r.result_status)"></td>
+                      <td x-text="r.priority"></td>
+                      <td>
+                        <span x-show="r.enabled" class="badge-ok">✓</span>
+                        <span x-show="!r.enabled" class="badge-off">✕</span>
+                      </td>
+                      <td class="row-actions">
+                        <button class="btn-icon" title="Редактировать"
+                                @mousedown.prevent="editingId===r.id ? cancelEdit() : startEdit(r)">✎</button>
+                        <button class="btn-icon btn-warn" title="Удалить"
+                                @mousedown.prevent="del('rule', r.id)">✕</button>
+                      </td>
+                    </tr>
+                    <!-- Встроенная форма редактирования -->
+                    <tr x-show="editingId === r.id" class="rule-inline-edit-row">
+                        <td colspan="7" style="padding:0">
+                          <div class="rule-edit-card rule-edit-card--inline">
+                            <div class="rule-edit-grid">
+                              <div class="rule-edit-field">
+                                <label class="filter-label">Название</label>
+                                <input class="cf-input" x-model="form.name">
+                              </div>
+                              <div class="rule-edit-field">
+                                <label class="filter-label">Инфра-тип</label>
+                                <select class="cf-select" x-model="form.infra_type">
+                                  <option value="okd">okd (namespace)</option>
+                                  <option value="okd_container">okd_container (containers)</option>
+                                  <option value="vm">vm</option>
+                                  <option value="docker">docker</option>
+                                  <option value="keycloak">keycloak</option>
+                                </select>
+                              </div>
+                              <div class="rule-edit-field">
+                                <label class="filter-label">Рекомендация</label>
+                                <select class="cf-select" x-model="form.result_status">
+                                  <template x-for="s in STATUSES" :key="s.value">
+                                    <option :value="s.value" x-text="s.label"></option>
+                                  </template>
+                                </select>
+                              </div>
+                              <div class="rule-edit-field rule-edit-field--sm">
+                                <label class="filter-label">Приоритет</label>
+                                <input class="cf-input" type="number" min="1" max="100" x-model="form.priority">
+                              </div>
+                              <div class="rule-edit-field rule-edit-field--sm rule-edit-field--center">
+                                <label class="filter-label">Включено</label>
+                                <input type="checkbox" class="rule-checkbox" x-model="form.enabled">
+                              </div>
+                            </div>
+                            <div class="rule-formula-row">
+                              <div class="rule-formula-col">
+                                <label class="filter-label">Формула</label>
+                                <textarea class="cf-input rule-formula-ta" rows="2"
+                                          x-model="form.formula"
+                                          spellcheck="false"></textarea>
+                              </div>
+                              <div class="rule-metric-hint">
+                                <div class="rule-metric-hint-title">Метрики для <b x-text="form.infra_type || '…'"></b></div>
+                                <template x-for="m in catalogForInfra(form.infra_type)" :key="m.id">
+                                  <div class="rule-metric-hint-row">
+                                    <code class="code-badge code-sm" x-text="m.code"></code>
+                                    <span class="badge-agg badge-agg--sm" x-text="m.aggregation || 'max'"></span>
+                                    <span class="rule-metric-hint-unit" x-text="m.unit || ''"></span>
+                                  </div>
+                                </template>
+                              </div>
+                            </div>
+                            <div class="rule-edit-field">
+                              <label class="filter-label">Описание</label>
+                              <input class="cf-input" x-model="form.description">
+                            </div>
+                            <div class="edit-actions mt-8">
+                              <button class="btn btn-primary" :disabled="saving" @mousedown.prevent="save('rule')">Сохранить</button>
+                              <button class="btn" @mousedown.prevent="cancelEdit()">Отмена</button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                  </tbody>
+                </template>
+              </table>
+            </div>
+          </div>
+
+          <!-- ── Справочники ── -->
+          <div x-show="tab==='dicts'">
+
+            <!-- Контуры (read-only) -->
+            <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em">
+              Контуры
+            </div>
+            <p style="font-size:13px;color:#64748b;margin-bottom:12px">
+              Фиксированный набор окружений системы. Используются при привязке сервисов и фильтрации данных.
+            </p>
+            <div class="card mb-16">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:130px">Код</th>
+                    <th>Название</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-if="envs.length === 0">
+                    <tr><td colspan="2" class="empty-state" style="padding:16px">Нет данных</td></tr>
+                  </template>
+                  <template x-for="e in envs" :key="e.id">
+                    <tr>
+                      <td><code class="code-badge" x-text="e.code"></code></td>
+                      <td x-text="e.name"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Типы обработчиков -->
+            <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em">
+              Типы обработчиков (Handler Types)
+            </div>
+            <p style="font-size:13px;color:#64748b;margin-bottom:12px">
+              Определяют способ сбора метрики. Используются в поле «Обработчик» каталога метрик
+              и автоматически подставляются в конфиги сбора.
+            </p>
+            <div class="card mb-16">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:140px">Код</th>
+                    <th style="width:220px">Название</th>
+                    <th>Описание</th>
+                    <th style="width:120px">Типы инфра</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="h in (dictHandlerTypes || [])" :key="h.code">
+                    <tr>
+                      <td><code class="code-badge" x-text="h.code"></code></td>
+                      <td x-text="h.name"></td>
+                      <td class="desc-cell" x-text="h.description"></td>
+                      <td>
+                        <span x-show="h.code === 'prometheus'">
+                          <span class="badge-infra">okd</span>
+                          <span class="badge-infra">okd_container</span>
+                          <span class="badge-infra">vm</span>
+                          <span class="badge-infra">docker</span>
+                        </span>
+                        <span x-show="h.code === 'keycloak'">
+                          <span class="badge-infra">keycloak</span>
+                        </span>
+                        <span x-show="h.code === 'docker'">
+                          <span class="badge-infra">docker</span>
+                        </span>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em">
+              Политики агрегации (Aggregation)
+            </div>
+            <p style="font-size:13px;color:#64748b;margin-bottom:12px">
+              Определяют, как вычисляется значение метрики за период при анализе правил рекомендаций.
+            </p>
+            <div class="card mb-16">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:100px">Код</th>
+                    <th>Описание</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="a in (dictAggregationPolicies || [])" :key="a.code">
+                    <tr>
+                      <td><span class="badge-agg" x-text="a.code"></span></td>
+                      <td x-text="a.description"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="section-title mb-4" style="font-size:13px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em">
+              Типы инфраструктуры (Infra Types)
+            </div>
+            <div class="card">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:120px">Код</th>
+                    <th>Описание</th>
+                    <th style="width:160px">Обработчик по умолчанию</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="t in (dictInfraTypes || [])" :key="t.code">
+                    <tr>
+                      <td><span class="badge-infra" x-text="t.code"></span></td>
+                      <td x-text="t.description || t.name"></td>
+                      <td><code class="code-badge" x-text="t.default_handler_type"></code></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </div>
+      </template>
+
+    </div><!-- /main-content -->
+  </div><!-- /layout -->
+
+  <script src="/vendor/chart.min.js"
+          onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
+  <script src="/vendor/xlsx.full.min.js"
+          onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
+  <script src="/app.js?v=dev-20260429-6"></script>
+</body>
+</html>

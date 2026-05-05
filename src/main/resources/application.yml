@@ -1,0 +1,90 @@
+server:
+  port: 8080
+
+# Явно: строки про INSERT collect_target / virtual_machine_collect_config идут в логгер infra.jdbc.collect
+logging:
+  level:
+    infra.jdbc.collect: INFO
+
+spring:
+  application:
+    name: infra-advisor-backend
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+  web:
+    resources:
+      # Prefer UI from repo (docker/ui/static) for local dev without docker/node vendor stage
+      static-locations: file:docker/ui/static/,classpath:/static/
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:infra_advisor}
+    username: ${POSTGRES_USER:metrics}
+    password: ${POSTGRES_PASS:metrics}
+  jpa:
+    hibernate.ddl-auto: none
+    open-in-view: false
+    properties.hibernate:
+      jdbc.time_zone: UTC
+      default_schema: public
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus — для внутреннего scraper'а; при Basic Auth см. `SecurityConfig` (нужны те же учётные данные).
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        "[http.server.requests]": true
+
+collector:
+  run-worker:
+    # Фоновый обработчик очереди collector_run_log.
+    # В тестах выключается через spring-boot-test properties (см. PostgresIntegrationTestBase).
+    enabled: ${COLLECTOR_RUN_WORKER_ENABLED:true}
+    tick-delay-ms: ${COLLECTOR_RUN_WORKER_TICK_DELAY_MS:2000}
+    threads: ${COLLECTOR_RUN_WORKER_THREADS:4}
+    queue-capacity: ${COLLECTOR_RUN_WORKER_QUEUE_CAPACITY:2000}
+    # Одновременные вызовы Prometheus (семафор). 0 = min(threads, 8).
+    max-concurrent-metric-loads: ${COLLECTOR_RUN_WORKER_MAX_CONCURRENT_METRIC_LOADS:0}
+    # 0 = не переотправлять зависшие running; иначе минуты от claimed_at (см. RUNBOOK).
+    stale-running-reclaim-minutes: ${COLLECTOR_RUN_WORKER_STALE_RECLAIM_MINUTES:90}
+
+infra-advisor:
+  # По умолчанию — локальные адреса, чтобы случайно не ходить во внешние окружения.
+  prom-url: ${PROM_URL:http://localhost:9090}
+  keycloak-url: ${KEYCLOAK_URL:http://localhost:8081}
+  keycloak-auth-realm: ${KEYCLOAK_AUTH_REALM:master}
+  keycloak-client-id: ${KEYCLOAK_CLIENT_ID:admin-cli}
+  keycloak-username: ${KEYCLOAK_USERNAME:inplan-test-api}
+  keycloak-password: ${KEYCLOAK_PASSWORD:}
+  keycloak-grant-type: ${KEYCLOAK_GRANT_TYPE:password}
+  keycloak-client-secret: ${KEYCLOAK_CLIENT_SECRET:}
+  node-exporter-port: ${NODE_EXPORTER_PORT:9100}
+
+  security:
+    basic:
+      # Базовая защита UI/API для “внутренних” деплоев.
+      # По умолчанию выключено, чтобы локальная разработка и тесты не усложнялись.
+      enabled: ${INFRA_ADVISOR_BASIC_AUTH_ENABLED:false}
+      username: ${INFRA_ADVISOR_BASIC_AUTH_USERNAME:}
+      password: ${INFRA_ADVISOR_BASIC_AUTH_PASSWORD:}
+

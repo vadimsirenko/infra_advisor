@@ -1,0 +1,93 @@
+# GitLab CI/CD для InfraAdvisor (сборка JAR, образов backend+UI, опционально деплой).
+# Подробности и чеклисты: docs/GITLAB_CI_CD.md
+#
+# Требования: runner с docker + docker-in-docker (privileged) для job со сборкой образов и IT.
+# Альтернатива без DinD: Kaniko для push образов (замените job docker_build_push).
+
+variables:
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+  IMAGE_APP: "$CI_REGISTRY_IMAGE/infra-advisor-backend"
+  IMAGE_UI: "$CI_REGISTRY_IMAGE/infra-advisor-ui"
+
+default:
+  image: maven:3.9.9-eclipse-temurin-17
+
+cache:
+  paths:
+    - .m2/repository
+
+stages:
+  - test
+  - package
+  - image
+
+maven_unit_tests:
+  stage: test
+  script:
+    - mvn -q -B -DskipITs=true test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+# Статический UI + Playwright (как в GitHub Actions job ui-e2e); образ уже содержит браузеры.
+ui_e2e:
+  stage: test
+  image: mcr.microsoft.com/playwright:v1.53.0-jammy
+  script:
+    - npm ci
+    - npm run test:ui
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+maven_integration_tests:
+  stage: test
+  image: maven:3.9.9-eclipse-temurin-17
+  services:
+    - name: docker:24-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - apt-get update && apt-get install -y docker.io && rm -rf /var/lib/apt/lists/*
+  script:
+    - mvn -q -B -DskipUTs=true -DskipITs=false verify
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_TAG
+
+maven_package:
+  stage: package
+  script:
+    - mvn -q -B -DskipTests package
+  artifacts:
+    paths:
+      - target/infra-advisor-backend-*-exec.jar
+    expire_in: 1 day
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_TAG
+
+docker_build_push:
+  stage: image
+  image: docker:24-cli
+  services:
+    - name: docker:24-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+  needs: ["maven_package"]
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_JOB_TOKEN" "$CI_REGISTRY"
+  script:
+    - docker build -f docker/app/Dockerfile -t "$IMAGE_APP:$CI_COMMIT_SHORT_SHA" -t "$IMAGE_APP:latest" .
+    - docker push "$IMAGE_APP:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE_APP:latest"
+    - docker build -f docker/ui/Dockerfile -t "$IMAGE_UI:$CI_COMMIT_SHORT_SHA" -t "$IMAGE_UI:latest" .
+    - docker push "$IMAGE_UI:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE_UI:latest"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_TAG

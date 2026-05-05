@@ -1,0 +1,149 @@
+package com.infraadvisor.dto;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.infraadvisor.domain.CollectorRunLog;
+import com.infraadvisor.domain.RecommendationRule;
+import java.time.Instant;
+import java.time.LocalDate;
+
+/**
+ * DTO для {@code OpsWebController}: правила рекомендаций, история запусков сборщика.
+ *
+ * <p>Jackson с {@code SNAKE_CASE} — имена в JSON как у прежних сущностей.
+ */
+public final class OpsDtos {
+
+    private OpsDtos() {}
+
+    public record RecommendationRuleRow(
+            int id,
+            String name,
+            String infraType,
+            String resultStatus,
+            String formula,
+            String description,
+            int priority,
+            boolean enabled) {}
+
+    /** Создание правила (POST): обязательны имя, тип инфры и статус результата. */
+    public record RecommendationRuleCreateRequest(
+            String name,
+            String infraType,
+            String resultStatus,
+            String formula,
+            String description,
+            Integer priority,
+            Boolean enabled) {}
+
+    /**
+     * Частичное обновление (PUT): поле {@link JsonNode} равно {@code null}, если ключа в JSON не было — тогда
+     * соответствующее свойство правила не меняем.
+     */
+    public record RecommendationRulePatchBody(
+            JsonNode name,
+            JsonNode infraType,
+            JsonNode resultStatus,
+            JsonNode formula,
+            JsonNode description,
+            JsonNode priority,
+            JsonNode enabled) {}
+
+    public static void applyRecommendationRulePatch(RecommendationRule ex, RecommendationRulePatchBody p) {
+        if (p.name() != null) {
+            ex.setName(p.name().asText());
+        }
+        if (p.infraType() != null) {
+            ex.setInfraType(p.infraType().asText());
+        }
+        if (p.resultStatus() != null) {
+            ex.setResultStatus(p.resultStatus().asText());
+        }
+        if (p.formula() != null) {
+            ex.setFormula(p.formula().isNull() ? null : p.formula().asText());
+        }
+        if (p.description() != null) {
+            ex.setDescription(p.description().isNull() ? null : p.description().asText());
+        }
+        if (p.priority() != null && !p.priority().isNull()) {
+            ex.setPriority(p.priority().asInt());
+        }
+        if (p.enabled() != null) {
+            ex.setEnabled(p.enabled().asBoolean());
+        }
+    }
+
+    public static RecommendationRuleRow fromRule(RecommendationRule r) {
+        return new RecommendationRuleRow(
+                r.getId(),
+                r.getName(),
+                r.getInfraType(),
+                r.getResultStatus(),
+                r.getFormula(),
+                r.getDescription(),
+                r.getPriority() != null ? r.getPriority() : 100,
+                Boolean.TRUE.equals(r.getEnabled()));
+    }
+
+    /** Одна строка журнала {@code collector_run_log} для UI/мониторинга. */
+    public record CollectorRunLogRow(
+            int id,
+            String collectorType,
+            /** Подпись для колонки «Источник»: «Запрос метрик» или «Собрать все». */
+            String triggerSource,
+            int days,
+            LocalDate dateSliceFrom,
+            LocalDate dateSliceTo,
+            String infraType,
+            Instant startedAt,
+            Instant iterationFinishedAt,
+            Instant completedAt,
+            String status,
+            int serviceMetricsCount,
+            int appMetricsCount,
+            String errorMessage,
+            Integer productId,
+            Integer containerId,
+            Integer environmentId,
+            Integer okdId,
+            Integer virtualMachineId,
+            Integer metricId) {}
+
+    public static CollectorRunLogRow fromCollectorRun(CollectorRunLog e) {
+        return new CollectorRunLogRow(
+                e.getId(),
+                e.getCollectorType(),
+                triggerSourceLabel(e.getTriggerSource()),
+                e.getDays() != null ? e.getDays() : 0,
+                e.getDateSliceFrom(),
+                e.getDateSliceTo(),
+                e.getInfraType(),
+                e.getStartedAt(),
+                e.getIterationFinishedAt(),
+                e.getCompletedAt(),
+                e.getStatus(),
+                e.getServiceMetricsCount() != null ? e.getServiceMetricsCount() : 0,
+                e.getAppMetricsCount() != null ? e.getAppMetricsCount() : 0,
+                e.getErrorMessage(),
+                e.getProductId(),
+                e.getContainerId(),
+                e.getEnvironmentId(),
+                e.getOkdId(),
+                e.getVirtualMachineId(),
+                e.getMetricId());
+    }
+
+    /**
+     * Текст для UI: плановый сбор по группам — «Собрать все», точечный запуск — «Запрос метрик».
+     *
+     * <p>В таблице хранятся короткие коды ({@code ui}, {@code cron}, {@code date_range}, {@code cli}).
+     */
+    private static String triggerSourceLabel(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "Запрос метрик";
+        }
+        return switch (raw) {
+            case "cron", "date_range" -> "Собрать все";
+            default -> "Запрос метрик";
+        };
+    }
+}

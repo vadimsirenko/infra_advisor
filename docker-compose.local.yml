@@ -1,0 +1,53 @@
+# Локальный compose: только API + Postgres (без UI из dev-файла).
+# Образ app: docker/app/Dockerfile копирует JAR из ./target/
+# Перед docker compose build:  mvn -q -DskipTests package  (нужен *-exec.jar)
+#
+# Для подключения app к БД внутри сети compose задайте в .env хотя бы:
+#   POSTGRES_HOST=postgres
+#   POSTGRES_PORT=5432
+#   POSTGRES_USER / POSTGRES_PASS / POSTGRES_DB — как в environment сервиса postgres ниже.
+
+networks:
+  default:
+    driver: bridge
+    name: infra_advisor_local_network
+
+services:
+  app:
+    container_name: infra_advisor_app_local
+    build:
+      context: .
+      dockerfile: ./docker/app/Dockerfile
+    env_file:
+      - .env
+      - path: .env.external
+        required: false
+    networks:
+      - default
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    container_name: infra_advisor_postgres_local
+    image: postgres:15.7
+    environment:
+      POSTGRES_DB: "postgres"
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "pgpassword"
+    ports:
+      - "5435:5432"
+    volumes:
+      - infra_advisor_pgdata_local:/var/lib/postgresql/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  infra_advisor_pgdata_local:

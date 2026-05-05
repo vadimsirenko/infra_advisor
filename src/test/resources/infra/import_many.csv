@@ -1,0 +1,16 @@
+product_code;product_name;kontur;type;name
+CSVIMP_A;Импорт продукта A;dev;OKD;okd-ns-a-dev
+CSVIMP_A;Импорт продукта A;dev;VM;vm-a-dev-1
+CSVIMP_A;Импорт продукта A;dev;VM;vm-a-dev-2
+CSVIMP_A;Импорт продукта A;test;OKD;okd-ns-a-test
+CSVIMP_A;Импорт продукта A;test;VM;vm-a-test-1
+CSVIMP_A;Импорт продукта A;test;VM;vm-a-test-2
+CSVIMP_B;Импорт продукта B;dev;OKD;okd-ns-b-dev
+CSVIMP_B;Импорт продукта B;dev;VM;vm-b-dev-1
+CSVIMP_B;Импорт продукта B;test;OKD;okd-ns-b-test
+CSVIMP_B;Импорт продукта B;test;VM;vm-b-test-1
+CSVIMP_C;Импорт C только dev;dev;OKD;okd-ns-c-dev
+CSVIMP_C;Импорт C только dev;dev;VM;vm-c-dev-1
+CSVIMP_C;Импорт C только dev;dev;VM;vm-c-dev-2
+CSVIMP_D;Импорт D только test;test;OKD;okd-ns-d-test
+CSVIMP_D;Импорт D только test;test;VM;vm-d-test-1

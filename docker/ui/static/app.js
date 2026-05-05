@@ -1,0 +1,2909 @@
+/* =========================================================
+   API helper
+   ========================================================= */
+let API_PREFIX = '';
+let API_PREFIX_READY = null;
+
+async function detectApiPrefix() {
+  // Detect by checking a JSON endpoint and validating content-type.
+  // In Docker/nginx, non-/api routes often return index.html with HTTP 200 (text/html),
+  // so "status OK" is not enough.
+  const tryProbeJson = async (url) => {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+      });
+      if (!res || !res.ok) return false;
+      const ct = (res.headers && res.headers.get) ? (res.headers.get('content-type') || '') : '';
+      return ct.toLowerCase().includes('application/json');
+    } catch (_) {
+      return false;
+    }
+  };
+
+  // Endpoint exists in backend as /dict/infra-types. In docker it is exposed via /api/dict/infra-types.
+  if (await tryProbeJson('/dict/infra-types')) {
+    API_PREFIX = '';
+    return API_PREFIX;
+  }
+  if (await tryProbeJson('/api/dict/infra-types')) {
+    API_PREFIX = '/api';
+    return API_PREFIX;
+  }
+  // fallback: keep old default
+  API_PREFIX = '/api';
+  return API_PREFIX;
+}
+
+function ensureApiPrefix() {
+  if (!API_PREFIX_READY) {
+    API_PREFIX_READY = detectApiPrefix();
+  }
+  return API_PREFIX_READY;
+}
+
+async function api(path, opts = {}) {
+  const controller = new AbortController();
+  const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 30000;
+  const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  let res;
+  try {
+    await ensureApiPrefix();
+    const tryFetch = async (url) =>
+      fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        ...opts,
+      });
+
+    res = await tryFetch((API_PREFIX || '') + path);
+  } finally {
+    clearTimeout(t);
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => res.statusText);
+    let msg = txt;
+    try {
+      const j = JSON.parse(txt);
+      if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+      else if (j.message) msg = j.message;
+    } catch (_) {
+      /* не JSON */
+    }
+    const err = new Error(msg || res.statusText);
+    err.status = res.status;
+    throw err;
+  }
+  if (res.status === 204 || res.status === 205) return null;
+  const bodyText = await res.text();
+  if (bodyText == null || String(bodyText).trim() === '') {
+    return null;
+  }
+  try {
+    return JSON.parse(bodyText);
+  } catch (_) {
+    return null;
+  }
+}
+
+const get  = (path) => api(path);
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
+const put  = (path, body) => api(path, { method: 'PUT',  body: JSON.stringify(body) });
+const patch = (path, body) => api(path, { method: 'PATCH', body: JSON.stringify(body) });
+const del  = (path) => api(path, { method: 'DELETE' });
+
+/** POST multipart (без Content-Type: json — граница для FormData выставит браузер). */
+async function postFormData(path, formData, opts = {}) {
+  const controller = new AbortController();
+  const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 120000;
+  const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  let res;
+  try {
+    await ensureApiPrefix();
+    res = await fetch((API_PREFIX || '') + path, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(t);
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => res.statusText);
+    let msg = txt;
+    try {
+      const j = JSON.parse(txt);
+      if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+      else if (j.message) msg = j.message;
+    } catch (_) {
+      /* не JSON */
+    }
+    const err = new Error(msg || res.statusText);
+    err.status = res.status;
+    throw err;
+  }
+  const bodyText = await res.text();
+  if (bodyText == null || String(bodyText).trim() === '') {
+    return null;
+  }
+  try {
+    return JSON.parse(bodyText);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Целое ≥ 1 из каталога метрик (поле metric_coeff); иначе 1 — без масштабирования. */
+function parseMetricCoeff(raw) {
+  const n = parseInt(raw, 10);
+  if (Number.isFinite(n) && n >= 1) return n;
+  return 1;
+}
+
+function isMemoryMetricCode(code) {
+  const c = String(code || '').toUpperCase();
+  return c.includes('RAM') || c.includes('MEM');
+}
+
+function isMemoryMetric(chart) {
+  return isMemoryMetricCode(chart?.code);
+}
+
+/** Деление сырого значения на коэффициент из каталога (по умолчанию 1). */
+function toDisplayMemory(v, coeff) {
+  const n = Number(v);
+  const c = coeff == null ? 1 : parseMetricCoeff(coeff);
+  if (!Number.isFinite(n)) return v;
+  return n / c;
+}
+
+function displayUnit(unit, isMem) {
+  if (!isMem) return unit || '';
+  return 'MB';
+}
+
+/** Несколько записей за одну дату — сводка по политике агрегации метрики (как в каталоге и /analyze). */
+function aggregateMetricPointsForDay(points, policy) {
+  const p = (policy || 'max').toLowerCase();
+  if (!points.length) return null;
+  const sorted = [...points].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  const nums = sorted.map((x) => Number(x.value)).filter((x) => !Number.isNaN(x));
+  if (!nums.length) return null;
+  if (p === 'last') return sorted[sorted.length - 1].value;
+  if (p === 'min') return Math.min(...nums);
+  if (p === 'avg') return nums.reduce((a, b) => a + b, 0) / nums.length;
+  return Math.max(...nums);
+}
+
+/**
+ * Ключ строки сервиса в конфигурации: приоритет okd_pod_id, иначе id+продукт+контур.
+ */
+function svcContextKey(s) {
+  if (!s) return '';
+  if (s.okd_pod_id != null && s.okd_pod_id !== '') return 'pod:' + String(s.okd_pod_id);
+  const pid = s.product_id == null ? '' : String(s.product_id);
+  const eid = s.environment_id == null ? '' : String(s.environment_id);
+  return `${s.id}:${pid}:${eid}`;
+}
+
+function serviceNumericIdFromContextKey(key) {
+  if (key == null || key === '') return null;
+  const k = String(key);
+  if (k.startsWith('pod:')) {
+    const n = parseInt(k.slice(4), 10);
+    return Number.isNaN(n) ? null : n;
+  }
+  const head = k.split(':')[0];
+  const n = parseInt(head, 10);
+  return Number.isNaN(n) ? null : n;
+}
+
+/* =========================================================
+   Hash router store (мгновенная навигация, нет двойного клика)
+   ========================================================= */
+document.addEventListener('alpine:init', () => {
+
+  Alpine.store('nav', {
+    page: 'dashboard',
+    resourceType: null,
+    resourceId: null,
+    collapsed: false,
+    toggleCollapse() { this.collapsed = !this.collapsed; },
+    fromDate: null,   // передаётся при переходе с дашборда
+    toDate: null,
+    go(page, params = {}) {
+      this.page = page;
+      Object.assign(this, params);
+      window.location.hash = '#/' + page + (params.serviceId ? '/' + params.serviceId : '');
+    },
+    goService(id, fromDate, toDate) {
+      // Единая навигация на «Карточка ресурса»
+      this.goResource('container', id, fromDate, toDate);
+    },
+    goResource(type, id, fromDate, toDate) {
+      this.resourceType = type;
+      this.resourceId = id;
+      this.fromDate  = fromDate || null;
+      this.toDate    = toDate   || null;
+      this.go('resource-detail', { });
+      window.location.hash = '#/resource-detail/' + encodeURIComponent(type) + '/' + encodeURIComponent(id);
+    },
+  });
+
+  // Синхронизация hash при загрузке
+  const parseHash = () => {
+    const h = window.location.hash.replace('#/', '');
+    const parts = h.split('/');
+    const page = parts[0] || 'dashboard';
+    Alpine.store('nav').page = page;
+    if (page === 'resource-detail' && parts[1] && parts[2]) {
+      Alpine.store('nav').resourceType = decodeURIComponent(parts[1]);
+      Alpine.store('nav').resourceId = decodeURIComponent(parts[2]);
+    }
+  };
+  parseHash();
+  window.addEventListener('hashchange', parseHash);
+
+});
+
+/* =========================================================
+   Shell (корневой компонент)
+   ========================================================= */
+function shell() {
+  return {
+    loading: false,
+    get page() { return Alpine.store('nav').page; },
+    get navCollapsed() { return Alpine.store('nav').collapsed; },
+    toggleNav() { Alpine.store('nav').toggleCollapse(); },
+    navGroups: [
+      {
+        id: 'overview',
+        label: 'Обзор',
+        items: [
+          {
+            page: 'dashboard',
+            label: 'Дашборд',
+            icon: 'space_dashboard',
+            hint: 'Рекомендации и нагрузка',
+          },
+        ],
+      },
+      {
+        id: 'data',
+        label: 'Ресурсы',
+        items: [
+          { page: 'services', label: 'Ресурсы', icon: 'dns', hint: 'Контейнеры, OKD, VM, приложения' },
+          { page: 'keycloak', label: 'Keycloak', icon: 'badge', hint: 'Активность пользователей' },
+        ],
+      },
+      {
+        id: 'collect',
+        label: 'Сбор данных',
+        items: [
+          { page: 'templates', label: 'Параметры сбора', icon: 'tune', hint: 'Шаблоны и интервалы' },
+          { page: 'collectors', label: 'Журнал сбора', icon: 'schedule', hint: 'История запусков' },
+          {
+            page: 'collector-test',
+            label: 'Проверка запросов',
+            icon: 'science',
+            hint: 'Запрос к источнику без записи',
+          },
+        ],
+      },
+      {
+        id: 'system',
+        label: 'Система',
+        items: [
+          { page: 'config', label: 'Конфигурация', icon: 'database', hint: 'Продукты, контуры, правила' },
+        ],
+      },
+    ],
+    titles: {
+      dashboard: 'Дашборд',
+      services: 'Ресурсы',
+      keycloak: 'Keycloak',
+      templates: 'Параметры сбора',
+      collectors: 'Журнал сбора',
+      'collector-test': 'Проверка запросов',
+      config: 'Конфигурация',
+      'resource-detail': 'Карточка ресурса',
+    },
+    pageSubtitles: {
+      dashboard: 'Сводка по сервисам и правилам рекомендаций',
+      services: 'Контейнеры, OKD namespace, VM и приложения',
+      keycloak: 'Сводные таблицы активности по продуктам и контурам',
+      templates: 'Каталог метрик и связка с сервисами',
+      collectors: 'Запуск сбора и мониторинг последних прогонов',
+      'collector-test': 'Prometheus, Keycloak, Docker — проверка до продакшена',
+      config: 'Справочники и правила — единая точка настройки',
+      'resource-detail': 'Временные ряды и рекомендации по ресурсу',
+    },
+    async init() {
+      await ensureApiPrefix();
+    },
+    go(page) { Alpine.store('nav').go(page); },
+    pageTitle() { return this.titles[this.page] || ''; },
+    pageSubtitle() { return this.pageSubtitles[this.page] || ''; },
+  };
+}
+
+/* =========================================================
+   Dashboard
+   ========================================================= */
+function pageDashboard() {
+  const today = new Date().toISOString().slice(0, 10);
+  const ago30 = daysAgo(30).slice(0, 10);
+
+  return {
+    // Фильтры
+    fromDate: ago30,
+    toDate: today,
+    filterProduct: '',
+    filterEnv: '',
+    filterInfra: '',
+
+    // Данные
+    products: [], envs: [],
+    okds: [],
+    vms: [],
+    /** Каталог метрик (поле metric_coeff для масштаба в подсказках формул). */
+    _metricsCatalog: [],
+    results: [],
+    stats: { services: '…', metrics: '…', rules: '…' },
+    loading: false,
+    analyzed: false,
+    get canAnalyze() { return !!(this.filterProduct && this.filterEnv) && !this.loading; },
+    get envEnabled() { return !!this.filterProduct; },
+    get infraEnabled() { return !!(this.filterProduct && this.filterEnv); },
+
+    STATUS_ICON: {
+      add_cpu:         { icon: '▲', color: '#e53935', label: 'Увеличить CPU'     },
+      reduce_cpu:      { icon: '▼', color: '#43a047', label: 'Снизить CPU'       },
+      add_ram:         { icon: '▲', color: '#fb8c00', label: 'Увеличить RAM'     },
+      reduce_ram:      { icon: '▼', color: '#66bb6a', label: 'Снизить RAM'       },
+      expand_disk:     { icon: '▲', color: '#8e24aa', label: 'Расширить диск'    },
+      ok:              { icon: '✓', color: '#26a69a', label: 'Норма'             },
+      overload:        { icon: '!', color: '#b71c1c', label: 'Перегрузка'        },
+      security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
+    },
+
+    /** Растровая иконка типа инфраструктуры для карточки дашборда (пусто — не показывать). */
+    dashboardInfraIconUrl(infraType) {
+      const k = String(infraType || '').toLowerCase();
+      const v = '6'; // bump when replacing raster icons (cache bust)
+      const map = {
+        okd: `/icons/infra-okd.png?v=${v}`,
+        okd_container: `/icons/infra-okd_container.png?v=${v}`,
+        vm: `/icons/infra-vm.png?v=${v}`,
+        docker: `/icons/infra-docker.png?v=${v}`,
+      };
+      return map[k] || '';
+    },
+
+    async load() {
+      const [p, e, svcs, rules, okdList, vmList, cat] = await Promise.all([
+        get('/product/'), get('/environment/'),
+        get('/service/'), get('/recommendation-rules/'),
+        get('/okd/'), get('/virtual-machine/'),
+        get('/metric-catalog/'),
+      ]);
+      this.products = p; this.envs = e;
+      this.okds = okdList || [];
+      this.vms  = vmList || [];
+      this.stats.services = svcs.length;
+      this.stats.rules = rules.filter(r => r.enabled).length;
+      this._metricsCatalog = Array.isArray(cat) ? cat : [];
+      this.stats.metrics = this._metricsCatalog.length;
+    },
+
+    onProductChange() {
+      this.filterProduct = String(this.filterProduct || '');
+      this.filterEnv = '';
+      this.filterInfra = '';
+    },
+
+    onEnvChange() {
+      this.filterEnv = String(this.filterEnv || '');
+      this.filterInfra = '';
+    },
+
+    _scopeMatch(row) {
+      const fp = this.filterProduct ? String(this.filterProduct) : '';
+      const fe = this.filterEnv ? String(this.filterEnv) : '';
+      if (fp && String(row.product_id ?? '') !== fp) return false;
+      if (fe && String(row.environment_id ?? '') !== fe) return false;
+      return true;
+    },
+
+    _vmTitle(vm) {
+      const label = (vm?.host_name || vm?.ip || 'VM').trim();
+      return label || 'VM';
+    },
+
+    _okdTitle(okd) {
+      const ns = (okd?.namespace || '').trim();
+      return ns || 'OKD';
+    },
+
+    async analyze() {
+      if (!this.filterProduct || !this.filterEnv) {
+        alert('Выберите продукт и контур для анализа.');
+        return;
+      }
+      this.loading = true; this.results = []; this.analyzed = false;
+      try {
+        const body = {
+          from_ts: this.fromDate + 'T00:00:00',
+          to_ts:   this.toDate   + 'T23:59:59',
+          product_id:     this.filterProduct   ? +this.filterProduct   : null,
+          environment_id: this.filterEnv       ? +this.filterEnv       : null,
+          infra_type:     this.filterInfra     || null,
+        };
+        const infra = (this.filterInfra || '').toLowerCase();
+
+        // 1) Контейнеры/сервисы (старый путь): /analyze
+        const needServiceAnalyze =
+          infra === '' || infra === 'okd_container' || infra === 'docker' || infra === 'keycloak';
+
+        // 2) Ресурсы OKD/VM: /analyze-resource (отдельный эндпоинт)
+        // Чтобы не грузить всё подряд, OKD/VM добавляем при явном выборе типа
+        // или когда задана область (продукт+контур).
+        const hasScope = !!(this.filterProduct && this.filterEnv);
+        const needOkd = infra === 'okd' || (infra === '' && hasScope);
+        const needVm  = infra === 'vm'  || (infra === '' && hasScope);
+
+        const servicePromise = needServiceAnalyze ? post('/analyze', body) : Promise.resolve([]);
+
+        const okdTargets = needOkd ? (this.okds || []).filter(o => this._scopeMatch(o)) : [];
+        const vmTargets  = needVm  ? (this.vms  || []).filter(v => this._scopeMatch(v)) : [];
+
+        const okdPromises = okdTargets.map(o =>
+          post('/analyze-resource', {
+            from_ts: body.from_ts,
+            to_ts: body.to_ts,
+            infra_type: 'okd',
+            okd_id: o.id,
+          }).then(r => ({ okd: o, r }))
+        );
+
+        const vmPromises = vmTargets.map(v =>
+          post('/analyze-resource', {
+            from_ts: body.from_ts,
+            to_ts: body.to_ts,
+            infra_type: 'vm',
+            virtual_machine_id: v.id,
+          }).then(r => ({ vm: v, r }))
+        );
+
+        const [serviceResults, okdAnalyzed, vmAnalyzed] = await Promise.all([
+          servicePromise,
+          Promise.all(okdPromises),
+          Promise.all(vmPromises),
+        ]);
+
+        const unified = [];
+
+        for (const s of (serviceResults || [])) {
+          unified.push({
+            kind: 'container',
+            card_key: `svc:${s.service_id}`,
+            infra_type: s.infra_type,
+            product_id: s.product_id,
+            environment_id: s.environment_id,
+            title_code: s.service_code,
+            title_name: s.service_name,
+            service_id: s.service_id,
+            load_score: s.load_score,
+            has_issues: s.has_issues,
+            recommendations: s.recommendations || [],
+          });
+        }
+
+        for (const x of (okdAnalyzed || [])) {
+          unified.push({
+            kind: 'resource',
+            resource_type: 'okd',
+            resource_id: x.okd.id,
+            card_key: `okd:${x.okd.id}`,
+            infra_type: 'okd',
+            product_id: x.okd.product_id,
+            environment_id: x.okd.environment_id,
+            title_code: this._okdTitle(x.okd),
+            title_name: '',
+            load_score: x.r?.load_score ?? 0,
+            has_issues: x.r?.has_issues ?? false,
+            recommendations: x.r?.recommendations || [],
+          });
+        }
+
+        for (const x of (vmAnalyzed || [])) {
+          unified.push({
+            kind: 'resource',
+            resource_type: 'vm',
+            resource_id: x.vm.id,
+            card_key: `vm:${x.vm.id}`,
+            infra_type: 'vm',
+            product_id: x.vm.product_id,
+            environment_id: x.vm.environment_id,
+            title_code: this._vmTitle(x.vm),
+            title_name: '',
+            load_score: x.r?.load_score ?? 0,
+            has_issues: x.r?.has_issues ?? false,
+            recommendations: x.r?.recommendations || [],
+          });
+        }
+
+        // Сортировка: сначала проблемные, потом по load_score
+        unified.sort((a, b) => {
+          if (!!a.has_issues !== !!b.has_issues) return a.has_issues ? -1 : 1;
+          return (b.load_score || 0) - (a.load_score || 0);
+        });
+
+        this.results = unified;
+        this.analyzed = true;
+      } catch (e) { alert('Ошибка анализа: ' + e.message); }
+      this.loading = false;
+    },
+
+    statusInfo(s) { return this.STATUS_ICON[s] || { icon: '?', color: '#9e9e9e', label: s }; },
+    productName(id) { return this.products.find(p => p.id === id)?.name || '—'; },
+    envName(id)     { return this.envs.find(e => e.id === id)?.name || '—'; },
+
+    loadColor(score) {
+      if (score > 1.5) return '#b71c1c';
+      if (score > 0.8) return '#e53935';
+      if (score > 0.5) return '#fb8c00';
+      return '#43a047';
+    },
+    /** Значения из /analyze уже с учётом metric_coeff на бэкенде — только форматирование. */
+    formatFormulaCtxValue(k, v) {
+      if (typeof v !== 'number') return v;
+      return Number(v).toFixed(4);
+    },
+  };
+}
+
+/* =========================================================
+   Services
+   ========================================================= */
+function pageServices() {
+  return {
+    tab: 'containers', // apps | okd | vm | containers
+    services: [], products: [], envs: [],
+    okdRows: [], vmRows: [], pecs: [],
+    filtered: [],
+    filterProduct: '', filterEnv: '',
+
+    async load() {
+      const [svcs, prods, envs, okd, vm, pec] = await Promise.all([
+        get('/service/'), get('/product/'), get('/environment/'),
+        get('/okd/'), get('/virtual-machine/'), get('/product-env-config/'),
+      ]);
+      this.services = svcs;
+      this.products = prods;
+      this.envs     = envs;
+      this.okdRows  = okd;
+      this.vmRows   = vm;
+      this.pecs     = pec;
+      this.applyFilter();
+    },
+
+    setTab(t) {
+      this.tab = t;
+      if (t === 'apps') {
+        this.filterEnv = '';
+      }
+      this.applyFilter();
+    },
+
+    applyFilter() {
+      const fp = this.filterProduct ? String(this.filterProduct) : '';
+      const fe = this.filterEnv ? String(this.filterEnv) : '';
+      if (this.tab === 'okd') {
+        this.filtered = (this.okdRows || []).filter(o =>
+          (!fp || String(o.product_id ?? '') === fp) &&
+          (!fe || String(o.environment_id ?? '') === fe)
+        );
+        return;
+      }
+      if (this.tab === 'vm') {
+        this.filtered = (this.vmRows || []).filter(v =>
+          (!fp || String(v.product_id ?? '') === fp) &&
+          (!fe || String(v.environment_id ?? '') === fe)
+        );
+        return;
+      }
+      if (this.tab === 'apps') {
+        this.filtered = (this.pecs || []).filter(c =>
+          (!fp || String(c.product_id ?? '') === fp)
+        );
+        return;
+      }
+      // containers
+      this.filtered = (this.services || []).filter(s =>
+        s.infra_type !== 'keycloak' &&
+        (!fp || String(s.product_id ?? '') === fp) &&
+        (!fe || String(s.environment_id ?? '') === fe)
+      );
+    },
+
+    productName(id) { return this.products.find(p => p.id === id)?.name || '—'; },
+    envName(id)     { return this.envs.find(e => e.id === id)?.name || '—'; },
+    productCode(id) { return this.products.find(p => p.id === id)?.code || ('p' + id); },
+    envCode(id)     { return this.envs.find(e => e.id === id)?.code || ('e' + id); },
+  };
+}
+
+/* =========================================================
+   Resource Detail (replaces service-detail)
+   ========================================================= */
+function pageResourceDetail() {
+  const today = new Date().toISOString().slice(0, 10);
+  const ago30 = daysAgo(30).slice(0, 10);
+
+  return {
+    service: null, // keep name for template reuse
+    products: [], envs: [],
+    charts: [],
+    recommendations: [],
+    hasIssues: false,
+    loadScore: 0,
+    loading: true,
+    reloading: false,
+    _cat: [],
+    _instances: [],
+    _collectTargetId: null,
+
+    // Инициализируем даты из nav store (переданы с дашборда) или за 30 дней
+    fromDate: Alpine.store('nav').fromDate || ago30,
+    toDate:   Alpine.store('nav').toDate   || today,
+
+    STATUS_ICON: {
+      add_cpu:         { icon: '▲', color: '#e53935', label: 'Увеличить CPU'     },
+      reduce_cpu:      { icon: '▼', color: '#43a047', label: 'Снизить CPU'       },
+      add_ram:         { icon: '▲', color: '#fb8c00', label: 'Увеличить RAM'     },
+      reduce_ram:      { icon: '▼', color: '#66bb6a', label: 'Снизить RAM'       },
+      expand_disk:     { icon: '▲', color: '#8e24aa', label: 'Расширить диск'    },
+      ok:              { icon: '✓', color: '#26a69a', label: 'Норма'             },
+      overload:        { icon: '!', color: '#b71c1c', label: 'Перегрузка'        },
+      security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
+    },
+
+    async load() {
+      this.loading = true;
+      const type = Alpine.store('nav').resourceType;
+      const rid = Alpine.store('nav').resourceId;
+      if (!type || !rid) { this.loading = false; return; }
+      try {
+        const [cat, prods, envs] = await Promise.all([
+          get('/metric-catalog/'),
+          get('/product/'),
+          get('/environment/'),
+        ]);
+        this._cat     = cat;
+        this.products = prods;
+        this.envs     = envs;
+
+        if (type === 'container') {
+          this.service = await get('/service/' + rid);
+          this._collectTargetId = null;
+        } else if (type === 'vm') {
+          const vmId = Number(rid);
+          const vms = await get('/virtual-machine/');
+          const vm = (vms || []).find(v => Number(v.id) === vmId) || null;
+          this.service = {
+            id: vmId,
+            code: vm?.host_name || vm?.ip || ('vm-' + vmId),
+            name: vm?.host_name || vm?.ip || '',
+            infra_type: 'vm',
+            product_id: vm?.product_id,
+            environment_id: vm?.environment_id,
+          };
+          const ct = await get(`/collect-target/resolve?infra_type=vm&virtual_machine_id=${vmId}`);
+          this._collectTargetId = ct?.collect_target_id ?? null;
+        } else if (type === 'okd') {
+          const okdId = Number(rid);
+          const okds = await get('/okd/');
+          const okd = (okds || []).find(o => Number(o.id) === okdId) || null;
+          this.service = {
+            id: okdId,
+            code: okd?.namespace || ('okd-' + okdId),
+            name: okd?.namespace || '',
+            infra_type: 'okd',
+            product_id: okd?.product_id,
+            environment_id: okd?.environment_id,
+          };
+          const ct = await get(`/collect-target/resolve?infra_type=okd&okd_id=${okdId}`);
+          this._collectTargetId = ct?.collect_target_id ?? null;
+        } else if (type === 'app') {
+          const pecId = Number(rid);
+          const pecs = await get('/product-env-config/');
+          const pec = (pecs || []).find(p => Number(p.id) === pecId) || null;
+          const p = this.products.find(x => x.id === pec?.product_id);
+          const e = this.envs.find(x => x.id === pec?.environment_id);
+          const code = (p?.code && e?.code) ? (p.code + '-' + e.code) : ('app-' + pecId);
+          this.service = {
+            id: pecId,
+            code,
+            name: code,
+            infra_type: 'app',
+            product_id: pec?.product_id,
+            environment_id: pec?.environment_id,
+          };
+          this._collectTargetId = null;
+        } else {
+          this.service = null;
+        }
+
+        await Promise.all([this._loadMetrics(), this._loadRecommendations()]);
+      } catch (e) {
+        console.error(e);
+      } finally {
+        // Сначала снимаем loading — Alpine рендерит canvas-элементы,
+        // затем в nextTick строим графики
+        this.loading = false;
+        this.$nextTick(() => this._buildCharts());
+      }
+    },
+
+    async reload() {
+      if (!this.service) return;
+      this.reloading = true;
+      this._instances.forEach(c => c.destroy());
+      this._instances = [];
+      this.charts = [];
+      try {
+        await Promise.all([this._loadMetrics(), this._loadRecommendations()]);
+      } catch (e) {
+        console.error(e);
+        alert('Ошибка: ' + (e && e.message ? e.message : String(e)));
+      } finally {
+        this.reloading = false;
+        this.$nextTick(() => this._buildCharts());
+      }
+    },
+
+    async _loadMetrics() {
+      const type = Alpine.store('nav').resourceType;
+      const from  = encodeURIComponent(this.fromDate + 'T00:00:00');
+      const to    = encodeURIComponent(this.toDate   + 'T23:59:59');
+      let metrics = [];
+      if (type === 'container') {
+        const svcId = this.service.id;
+        metrics = await get(`/metric/?service_id=${svcId}&from_ts=${from}&to_ts=${to}`);
+      } else if (type === 'okd' || type === 'vm') {
+        if (!this._collectTargetId) { this.charts = []; return; }
+        metrics = await get(`/metric/?collect_target_id=${this._collectTargetId}&from_ts=${from}&to_ts=${to}`);
+      } else {
+        this.charts = [];
+        return;
+      }
+
+      const byMetric = {};
+      for (const m of metrics) {
+        if (!byMetric[m.metric_id]) byMetric[m.metric_id] = {};
+        const day = (m.metric_date || m.ts).slice(0, 10);
+        if (!byMetric[m.metric_id][day]) byMetric[m.metric_id][day] = [];
+        byMetric[m.metric_id][day].push({ ts: (m.metric_date || m.ts), value: m.value });
+      }
+
+      this.charts = Object.entries(byMetric).map(([metricId, dailyPoints]) => {
+        const catEntry = this._cat.find(c => c.id == metricId);
+        const aggregation = catEntry?.aggregation || 'max';
+        const daily = {};
+        for (const [day, pts] of Object.entries(dailyPoints)) {
+          const v = aggregateMetricPointsForDay(pts, aggregation);
+          if (v !== null && v !== undefined) daily[day] = v;
+        }
+        return {
+          metricId,
+          code: catEntry?.code || '',
+          title: catEntry?.name || ('Метрика ' + metricId),
+          unit:  displayUnit(catEntry?.unit || '', isMemoryMetricCode(catEntry?.code || '')),
+          aggregation,
+          metricCoeff: parseMetricCoeff(catEntry?.metric_coeff),
+          daily,
+        };
+      });
+    },
+
+    async _loadRecommendations() {
+      const type = Alpine.store('nav').resourceType;
+      const rid = Alpine.store('nav').resourceId;
+      if (!this.service?.id) return;
+      try {
+        let r = null;
+        if (type === 'container') {
+          const results = await post('/analyze', {
+            service_id: this.service.id,
+            from_ts: this.fromDate + 'T00:00:00',
+            to_ts:   this.toDate   + 'T23:59:59',
+          });
+          r = results[0] || null;
+        } else if (type === 'okd') {
+          r = await post('/analyze-resource', {
+            infra_type: 'okd',
+            okd_id: Number(rid),
+            from_ts: this.fromDate + 'T00:00:00',
+            to_ts:   this.toDate   + 'T23:59:59',
+          });
+        } else if (type === 'vm') {
+          r = await post('/analyze-resource', {
+            infra_type: 'vm',
+            virtual_machine_id: Number(rid),
+            from_ts: this.fromDate + 'T00:00:00',
+            to_ts:   this.toDate   + 'T23:59:59',
+          });
+        } else {
+          r = null;
+        }
+        if (r) {
+          this.recommendations = r.recommendations;
+          this.hasIssues       = r.has_issues;
+          this.loadScore       = r.load_score;
+        } else {
+          this.recommendations = [];
+          this.hasIssues       = false;
+          this.loadScore       = 0;
+        }
+      } catch (e) { console.error('analyze error', e); }
+    },
+
+    _buildCharts() {
+      const from = new Date(this.fromDate);
+      const to   = new Date(this.toDate);
+      const days = [];
+      for (let d = new Date(from); d <= to; d.setDate(d.getDate() + 1)) {
+        days.push(d.toISOString().slice(0, 10));
+      }
+
+      this._instances.forEach(c => c.destroy());
+      this._instances = [];
+
+      const CHART_COLORS = ['#1976d2', '#e53935', '#43a047', '#fb8c00', '#8e24aa', '#0097a7'];
+      for (const [idx, ch] of this.charts.entries()) {
+        const canvas = document.getElementById('sc-' + ch.metricId);
+        if (!canvas) continue;
+        const color = CHART_COLORS[idx % CHART_COLORS.length];
+        const isMem = isMemoryMetric(ch);
+        const data  = days.map(d =>
+          ch.daily[d] != null && ch.daily[d] !== undefined
+            ? +Number(isMem ? toDisplayMemory(ch.daily[d], ch.metricCoeff) : ch.daily[d]).toFixed(4)
+            : null);
+        this._instances.push(new Chart(canvas, {
+          type: 'line',
+          data: {
+            labels: days,
+            datasets: [{
+              label: ch.unit ? `${ch.title} (${ch.unit})` : ch.title,
+              data,
+              borderColor: color,
+              backgroundColor: color + '22',
+              tension: 0.3, fill: true, spanGaps: true, pointRadius: 2,
+            }],
+          },
+          options: {
+            responsive: true, maintainAspectRatio: true,
+            plugins: { legend: { display: false } },
+            scales: { y: { beginAtZero: false } },
+          },
+        }));
+      }
+    },
+
+    statusInfo(s) { return this.STATUS_ICON[s] || { icon: '?', color: '#9e9e9e', label: s }; },
+    productName(id) { return this.products.find(p => p.id === id)?.name || '—'; },
+    envName(id)     { return this.envs.find(e => e.id === id)?.name || '—'; },
+    loadColor(score) {
+      if (score > 1.5) return '#b71c1c';
+      if (score > 0.8) return '#e53935';
+      if (score > 0.5) return '#fb8c00';
+      return '#43a047';
+    },
+    /** Значения из /analyze* уже с учётом metric_coeff на бэкенде — только форматирование. */
+    formatFormulaCtxValue(k, v) {
+      if (typeof v !== 'number') return v;
+      return Number(v).toFixed(4);
+    },
+  };
+}
+
+/* =========================================================
+   Keycloak
+   ========================================================= */
+function pageKeycloak() {
+  const today = new Date().toISOString().slice(0, 10);
+  const ago30 = daysAgo(30).slice(0, 10);
+  return {
+    fromDate:      ago30,
+    toDate:        today,
+    metric:        'login',
+    filterUser:    '',
+    filterProduct: '',
+    filterEnvId:   '',
+    filterUrl:     '',
+    breakdown:     false,   // флаг "по каждому пользователю"
+
+    envs:    [],
+    loading: false,
+    loadingSum: false,
+
+    // Пивот-таблица (строки после load() всегда с полем daily_values — см. normalizePivotRows)
+    dates: [],
+    rows:  [],
+    users: [],
+
+    // Вторая таблица — пользователи за период
+    summaryRows: [],
+
+    _matchRow(r) {
+      if (this.filterProduct && r.product_name !== this.filterProduct) return false;
+      if (this.filterUrl     && r.url          !== this.filterUrl)     return false;
+      return true;
+    },
+    get filteredRows()    { return this.rows.filter(r => this._matchRow(r)); },
+    get filteredSummary() { return this.summaryRows.filter(r => this._matchRow(r)); },
+    get uniqueProducts() {
+      const names = new Set([
+        ...this.rows.map(r => r.product_name),
+        ...this.summaryRows.map(r => r.product_name),
+      ]);
+      return [...names].sort();
+    },
+    get uniqueUrls() {
+      const urls = new Set([
+        ...this.rows.map(r => r.url),
+        ...this.summaryRows.map(r => r.url),
+      ]);
+      return [...urls].sort();
+    },
+    // Ключ строки для x-for (уникален и в обычном, и в breakdown-режиме)
+    rowKey(row) {
+      return row.product_id + '|' + (row.url || '') + '|' + (row.user_name || '');
+    },
+
+    shortDate(iso) {
+      const [, m, d] = iso.split('-');
+      return d + '.' + m;
+    },
+
+    cellColor(val) {
+      if (!val) return '';
+      // В режиме конкретного пользователя или разбивки: 1 = "активен" → зелёный
+      if (this.filterUser || this.breakdown) return 'kc-cell--high';
+      if (val >= 10) return 'kc-cell--high';
+      if (val >= 5)  return 'kc-cell--mid';
+      return 'kc-cell--low';
+    },
+
+    /**
+     * Ответ GET /keycloak/user-activity: в каждой строке пивота — `daily_values` (список { date, value }).
+     * Дублируем в одно поле на клиенте, если пришло только camelCase `dailyValues`.
+     */
+    normalizePivotRows(rows) {
+      return (rows || []).map((row) => {
+        const dv = row.daily_values ?? row.dailyValues;
+        return { ...row, daily_values: Array.isArray(dv) ? dv : [] };
+      });
+    },
+
+    /** Значение ячейки по колонке-дню `d` (ISO-дата из pivot.dates). */
+    rowDayValue(row, d) {
+      const arr = row.daily_values;
+      if (!Array.isArray(arr)) return 0;
+      const hit = arr.find((x) => x && x.date === d);
+      return hit && Number.isFinite(Number(hit.value)) ? Number(hit.value) : 0;
+    },
+
+    exportExcel() {
+      const XLSX = window.XLSX;
+      if (!XLSX) { alert('Библиотека xlsx не загружена'); return; }
+
+      const wb = XLSX.utils.book_new();
+
+      // ── Лист 1: пивот по дням ──────────────────────────────────────────
+      const pivotHeader = ['Продукт', 'URL'];
+      if (this.breakdown) pivotHeader.push('Логин');
+      this.dates.forEach(d => pivotHeader.push(this.shortDate(d)));
+
+      const pivotData = [pivotHeader];
+      for (const row of this.filteredRows) {
+        const r = [row.product_name, row.url];
+        if (this.breakdown) r.push(row.user_name || '');
+        this.dates.forEach((d) => r.push(this.rowDayValue(row, d)));
+        pivotData.push(r);
+      }
+
+      const ws1 = XLSX.utils.aoa_to_sheet(pivotData);
+      // Ширина столбцов
+      ws1['!cols'] = [
+        { wch: 22 }, { wch: 30 },
+        ...(this.breakdown ? [{ wch: 14 }] : []),
+        ...this.dates.map(() => ({ wch: 7 })),
+      ];
+      XLSX.utils.book_append_sheet(wb, ws1, 'Активность по дням');
+
+      // ── Лист 2: пользователи за период ────────────────────────────────
+      const sumData = [['Продукт', 'URL', 'Пользователи']];
+      for (const row of this.filteredSummary) {
+        sumData.push([row.product_name, row.url, (row.users || []).join(', ')]);
+      }
+      const ws2 = XLSX.utils.aoa_to_sheet(sumData);
+      ws2['!cols'] = [{ wch: 22 }, { wch: 30 }, { wch: 60 }];
+      XLSX.utils.book_append_sheet(wb, ws2, 'Пользователи за период');
+
+      // ── Имя файла ──────────────────────────────────────────────────────
+      const envName = (this.envs.find(e => String(e.id) === this.filterEnvId) || {}).name || '';
+      const metricLabel = { login: 'login', logout: 'logout', error: 'error' }[this.metric] || this.metric;
+      const fileName = `keycloak_${envName}_${metricLabel}_${this.fromDate}_${this.toDate}.xlsx`
+        .replace(/\s+/g, '_');
+
+      XLSX.writeFile(wb, fileName);
+    },
+
+    async init() {
+      // Загрузить контуры, выбрать prod по умолчанию
+      this.envs = await get('/environment/');
+      const prod = this.envs.find(e => e.code === 'prod');
+      if (prod) this.filterEnvId = String(prod.id);
+      await this.load();
+    },
+
+    async load() {
+      if (!this.filterEnvId) return;
+      this.loading = true; this.loadingSum = true;
+      try {
+        const base = `from_date=${this.fromDate}&to_date=${this.toDate}&metric=${this.metric}&env_id=${this.filterEnvId}`;
+        let pivotUrl = `/keycloak/user-activity?${base}&breakdown=${this.breakdown}`;
+        if (this.filterUser) pivotUrl += `&user=${encodeURIComponent(this.filterUser)}`;
+
+        const [pivot, summary] = await Promise.all([
+          get(pivotUrl),
+          get(`/keycloak/users-summary?${base}`),
+        ]);
+        this.dates       = pivot.dates;
+        this.rows        = this.normalizePivotRows(pivot.rows);
+        this.users       = pivot.users;
+        this.summaryRows = summary.rows;
+      } catch(e) { console.error(e); }
+      this.loading = false; this.loadingSum = false;
+    },
+  };
+}
+
+/* =========================================================
+   Templates
+   ========================================================= */
+function pageTemplates() {
+  return {
+    tab: 'apps', // apps | okd | vm | containers
+    products: [], envs: [], allServices: [], catalog: [],
+    okdRows: [], vmRows: [],
+    filterProduct: '', filterEnv: '', filterSvc: '',
+    filterTarget: '',
+    rows: [], saving: false,
+    productEnvConfigs: [],
+
+    svcRowKey(s) {
+      return svcContextKey(s);
+    },
+    findSvcByRowKey(key) {
+      if (!key) return null;
+      const k = String(key);
+      if (k.startsWith('pod:')) {
+        const podId = Number(k.slice(4));
+        return this.allServices.find(s => Number(s.okd_pod_id) === podId) || null;
+      }
+      const parts = k.split(':');
+      if (parts.length < 3) return this.allServices.find(x => String(x.id) === k) || null;
+      const id = Number(parts[0]);
+      const pid = parts[1] === '' ? null : Number(parts[1]);
+      const eid = parts[2] === '' ? null : Number(parts[2]);
+      return (
+        this.allServices.find(s => {
+          const sp = s.product_id == null ? null : Number(s.product_id);
+          const se = s.environment_id == null ? null : Number(s.environment_id);
+          return Number(s.id) === id && sp === pid && se === eid;
+        }) || null
+      );
+    },
+
+    get filteredServices() {
+      const fp = this.filterProduct ? String(this.filterProduct) : '';
+      const fe = this.filterEnv ? String(this.filterEnv) : '';
+      return this.allServices.filter(s =>
+        (!fp || String(s.product_id ?? '') === fp) &&
+        (!fe || String(s.environment_id ?? '') === fe)
+      );
+    },
+
+    async loadFilters() {
+      const [p, e, s, c, pec, okd, vm] = await Promise.all([
+        get('/product/'), get('/environment/'), get('/service/'),
+        get('/metric-catalog/'), get('/product-env-config/'),
+        get('/okd/'), get('/virtual-machine/'),
+      ]);
+      this.products          = p;
+      this.envs              = e;
+      this.allServices       = s;
+      this.catalog           = c;
+      this.productEnvConfigs = pec;
+      this.okdRows           = okd;
+      this.vmRows            = vm;
+    },
+
+    onProductChanged(val) {
+      this.filterProduct = '' + (val ?? '');
+      this.filterEnv = '';
+      this.filterTarget = '';
+      this.rows = [];
+    },
+
+    onEnvChanged(val) {
+      this.filterEnv = '' + (val ?? '');
+      this.filterTarget = '';
+      this.rows = [];
+      if (this.tab === 'apps') {
+        const pecId = this._pecIdForFilters();
+        if (pecId) this.loadRows(String(pecId));
+      }
+    },
+
+    setTab(t) {
+      this.tab = t;
+      this.filterTarget = '';
+      this.rows = [];
+      if (this.tab === 'apps') {
+        const pecId = this._pecIdForFilters();
+        if (pecId) this.loadRows(String(pecId));
+      }
+    },
+
+    _pecIdForFilters() {
+      const fp = this.filterProduct ? Number(this.filterProduct) : null;
+      const fe = this.filterEnv ? Number(this.filterEnv) : null;
+      if (!fp || !fe) return null;
+      const pec = (this.productEnvConfigs || []).find(
+        (c) => Number(c.product_id) === fp && Number(c.environment_id) === fe
+      );
+      return pec?.id ?? null;
+    },
+
+    targetLabel() {
+      if (this.tab === 'okd') return 'OKD namespace';
+      if (this.tab === 'vm') return 'VM';
+      if (this.tab === 'apps') return 'Приложение';
+      return 'Контейнер';
+    },
+
+    filteredTargets() {
+      const fp = this.filterProduct ? String(this.filterProduct) : '';
+      const fe = this.filterEnv ? String(this.filterEnv) : '';
+      if (this.tab === 'okd') {
+        return (this.okdRows || [])
+          .filter(o =>
+            (!fp || String(o.product_id ?? '') === fp) &&
+            (!fe || String(o.environment_id ?? '') === fe)
+          )
+          .map(o => ({ key: String(o.id), label: (o.namespace || '—') }));
+      }
+      if (this.tab === 'vm') {
+        return (this.vmRows || [])
+          .filter(v =>
+            (!fp || String(v.product_id ?? '') === fp) &&
+            (!fe || String(v.environment_id ?? '') === fe)
+          )
+          .map(v => {
+            const label = (v.host_name || v.ip || 'VM') + ' (#' + v.id + ')';
+            return { key: String(v.id), label };
+          });
+      }
+      if (this.tab === 'apps') {
+        // PEC однозначно определяется продуктом+контуром, отдельный выбор не нужен
+        return [];
+      }
+      // containers
+      return this.filteredServices.map(s => ({
+        key: this.svcRowKey(s),
+        label: s.code + (s.name ? ' — ' + s.name : '') + ' (' + this.envName(s.environment_id) + ')',
+      }));
+    },
+
+    // Подстановка $-переменных шаблона для конкретного сервиса
+    _resolveVars(template, svc) {
+      if (!template || !svc) return template;
+      const code = svc.code;
+      const name = svc.name || code;
+      const infra = svc.infra_type;
+      const envCfg = this.productEnvConfigs.find(
+        c => c.product_id === svc.product_id && c.environment_id === svc.environment_id
+      );
+      const nsOkd = envCfg?.okd?.namespace || envCfg?.okd_namespace || '';
+      const vars = {
+        '{container}': code,
+        '{hostname}': name,
+        '{node-exporter-port}': '9100',
+        '{node_exporter_port}': '9100',
+        '{namespace}':
+          (infra === 'okd' || infra === 'okd_container') ? nsOkd : infra === 'vm' ? envCfg?.vm_namespace || '' : '',
+      };
+      function resolve(val) {
+        if (typeof val === 'string') {
+          let s = val;
+          for (const [k, v] of Object.entries(vars)) s = s.replaceAll(k, v);
+          return s;
+        }
+        if (Array.isArray(val))              return val.map(resolve);
+        if (val && typeof val === 'object')  return Object.fromEntries(Object.entries(val).map(([k, v]) => [k, resolve(v)]));
+        return val;
+      }
+      return resolve(template);
+    },
+
+    async loadRows(svcKey) {
+      this.filterTarget = svcKey || '';
+      if (!this.filterTarget) { this.rows = []; return; }
+
+      if (this.tab === 'okd') {
+        const okdId = Number(this.filterTarget);
+        const okd = (this.okdRows || []).find(o => Number(o.id) === okdId) || null;
+        const metrics = await get(`/okd/${okdId}/metrics?catalog_infra_type=okd`);
+        const ns = okd?.namespace || '';
+        const resolve = (tpl) => {
+          if (!tpl) return tpl;
+          const raw = JSON.stringify(tpl, null, 2);
+          return JSON.parse(raw.replaceAll('{namespace}', ns || ''));
+        };
+        this.rows = this.catalog
+          .filter(m => m.infra_type === 'okd')
+          .map(metric => {
+            const cfgRow = (metrics || []).find(x => x.metric_id === metric.id) || null;
+            const isOverride = cfgRow && cfgRow.request_data != null;
+            const rawTpl = isOverride ? cfgRow.request_data : metric.default_request_template;
+            const displayTpl = isOverride ? rawTpl : resolve(rawTpl);
+            return { metric, config: cfgRow, isOverride, effectiveTemplate: rawTpl, displayTemplate: displayTpl,
+              editMode: false, editJson: '', jsonError: '' };
+          });
+        return;
+      }
+
+      if (this.tab === 'vm') {
+        const vmId = Number(this.filterTarget);
+        const vm = (this.vmRows || []).find(v => Number(v.id) === vmId) || null;
+        const host = (vm?.ip || vm?.host_name || '').trim();
+        const resolve = (tpl) => {
+          if (!tpl) return tpl;
+          const raw = JSON.stringify(tpl, null, 2);
+          const withHost = raw.replaceAll('{hostname}', host).replaceAll('{node-exporter-port}', '9100').replaceAll('{node_exporter_port}', '9100');
+          return JSON.parse(withHost);
+        };
+        const metrics = await get(`/virtual-machine/${vmId}/metrics?catalog_infra_type=vm`);
+        this.rows = this.catalog
+          .filter(m => m.infra_type === 'vm')
+          .map(metric => {
+            const cfgRow = (metrics || []).find(x => x.metric_id === metric.id) || null;
+            const isOverride = cfgRow && cfgRow.request_data != null;
+            const rawTpl = isOverride ? cfgRow.request_data : metric.default_request_template;
+            const displayTpl = isOverride ? rawTpl : resolve(rawTpl);
+            return { metric, config: cfgRow, isOverride, effectiveTemplate: rawTpl, displayTemplate: displayTpl,
+              editMode: false, editJson: '', jsonError: '' };
+          });
+        return;
+      }
+
+      if (this.tab === 'apps') {
+        const pecId = Number(this.filterTarget);
+        const pec = (this.productEnvConfigs || []).find(x => Number(x.id) === pecId) || null;
+        const realm = pec?.keycloak_realm || '';
+        const list = await get(`/product-env-config/${pecId}/metrics`);
+        this.rows = (list || [])
+          .map(x => {
+            const metric = this.catalog.find(m => m.id === x.metric_id) || { id: x.metric_id, name: x.metric_name, code: x.metric_code };
+            const isOverride = x.request_data != null;
+            const rawTpl = isOverride ? x.request_data : x.default_request_template;
+            const displayTpl = rawTpl ? JSON.parse(JSON.stringify(rawTpl).replaceAll('{realm}', realm || '—')) : rawTpl;
+            return { metric, config: x, isOverride, effectiveTemplate: rawTpl, displayTemplate: displayTpl,
+              editMode: false, editJson: '', jsonError: '' };
+          });
+        return;
+      }
+
+      // containers (existing)
+      const svc = this.findSvcByRowKey(this.filterTarget);
+      if (!svc) { this.rows = []; return; }
+      const configs = await get('/collect-config/?service_id=' + encodeURIComponent(svc.id));
+      this.rows = this.catalog
+        .filter(m => !m.infra_type || !svc?.infra_type || m.infra_type === svc.infra_type)
+        .map(metric => {
+          const cfg        = configs.find(c => c.metric_id === metric.id) || null;
+          const isOverride = cfg !== null && cfg.request_data !== null;
+          const rawTpl     = isOverride ? cfg.request_data : metric.default_request_template;
+          const displayTpl = isOverride ? rawTpl : this._resolveVars(rawTpl, svc);
+          return { metric, config: cfg, isOverride, effectiveTemplate: rawTpl, displayTemplate: displayTpl,
+            editMode: false, editJson: '', jsonError: '' };
+        });
+    },
+
+    startEdit(row) {
+      const tpl = row.isOverride ? row.config.request_data : row.metric.default_request_template;
+      row.editJson  = tpl ? JSON.stringify(tpl, null, 2) : '{}';
+      row.jsonError = '';
+      row.editMode  = true;
+    },
+
+    validateJson(row) {
+      try { JSON.parse(row.editJson); row.jsonError = ''; }
+      catch { row.jsonError = 'Некорректный JSON'; }
+    },
+
+    async saveTpl(row) {
+      let parsed;
+      try { parsed = JSON.parse(row.editJson); }
+      catch { row.jsonError = 'Некорректный JSON'; return; }
+
+      this.saving = true;
+      try {
+        if (this.tab === 'okd') {
+          const okdId = Number(this.filterTarget);
+          await post(`/okd/${okdId}/metrics/${row.metric.id}/template`, {
+            enabled: row.config?.enabled ?? true,
+            request_data: parsed,
+          });
+          await this.loadRows(String(okdId));
+        } else if (this.tab === 'vm') {
+          const vmId = Number(this.filterTarget);
+          await post(`/virtual-machine/${vmId}/metrics/${row.metric.id}/template`, {
+            enabled: row.config?.enabled ?? true,
+            request_data: parsed,
+          });
+          await this.loadRows(String(vmId));
+        } else if (this.tab === 'apps') {
+          const pecId = Number(this.filterTarget);
+          await post(`/product-env-config/${pecId}/metrics/${row.metric.id}/template`, {
+            enabled: row.config?.enabled ?? false,
+            request_data: parsed,
+          });
+          await this.loadRows(String(pecId));
+        } else {
+          const svc = this.findSvcByRowKey(this.filterTarget);
+          if (!svc) { alert('Выберите сервис в списке'); this.saving = false; return; }
+          const handlerFallback = { okd: 'prometheus', vm: 'prometheus', docker: 'prometheus', keycloak: 'keycloak' };
+          const handler = row.metric.handler_type || handlerFallback[svc?.infra_type] || 'prometheus';
+          const cfg = await post('/collect-config/upsert', {
+            service_id: svc.id, metric_id: row.metric.id,
+            handler_type: handler, request_data: parsed, enabled: true,
+          });
+          row.config = cfg; row.isOverride = true;
+          row.effectiveTemplate = parsed; row.displayTemplate = parsed; row.editMode = false;
+        }
+      } catch (e) { alert('Ошибка сохранения: ' + e.message); }
+      this.saving = false;
+    },
+
+    async resetTpl(row) {
+      if (!confirm('Сбросить шаблон к значению по умолчанию?')) return;
+      try {
+        if (this.tab === 'okd') {
+          const okdId = Number(this.filterTarget);
+          await patch(`/okd/${okdId}/metrics/${row.metric.id}/reset-template`, {});
+          await this.loadRows(String(okdId));
+        } else if (this.tab === 'vm') {
+          const vmId = Number(this.filterTarget);
+          await patch(`/virtual-machine/${vmId}/metrics/${row.metric.id}/reset-template`, {});
+          await this.loadRows(String(vmId));
+        } else if (this.tab === 'apps') {
+          const pecId = Number(this.filterTarget);
+          await patch(`/product-env-config/${pecId}/metrics/${row.metric.id}/reset-template`, {});
+          await this.loadRows(String(pecId));
+        } else {
+          const cfg = await patch('/collect-config/' + row.config.id + '/reset-template', {});
+          const svc = this.findSvcByRowKey(this.filterTarget);
+          row.config = cfg; row.isOverride = false;
+          row.effectiveTemplate = row.metric.default_request_template;
+          row.displayTemplate   = this._resolveVars(row.metric.default_request_template, svc);
+          row.editMode = false;
+        }
+      } catch (e) { alert('Ошибка: ' + e.message); }
+    },
+
+    async deleteCfg(row) {
+      if (!confirm('Удалить конфиг? Сбор метрики будет отключён.')) return;
+      try {
+        await del('/collect-config/' + row.config.id);
+        const svc = this.findSvcByRowKey(this.filterSvc);
+        row.config = null; row.isOverride = false;
+        row.effectiveTemplate = row.metric.default_request_template;
+        row.displayTemplate   = this._resolveVars(row.metric.default_request_template, svc);
+        row.editMode = false;
+      } catch (e) { alert('Ошибка: ' + e.message); }
+    },
+
+    // Справка по переменным для текущего сервиса
+    get varsHint() {
+      const svc = this.findSvcByRowKey(this.filterSvc);
+      if (!svc) return [];
+      const infra  = svc.infra_type;
+      const envCfg = this.productEnvConfigs.find(
+        c => c.product_id === svc.product_id && c.environment_id === svc.environment_id
+      );
+      const nsOkd = envCfg?.okd?.namespace || envCfg?.okd_namespace;
+      const hostname = svc.name || svc.code || '—';
+      return [
+        {
+          name: '{namespace}',
+          value:
+            (infra === 'okd' || infra === 'okd_container') ? nsOkd || '—'
+            : infra === 'vm' ? envCfg?.vm_namespace || '—'
+            : '—',
+        },
+        { name: '{container}', value: svc.code || '' },
+        { name: '{hostname}', value: hostname },
+        { name: '{node-exporter-port}', value: '9100' },
+      ];
+    },
+
+    fmtJson(obj) { return obj ? JSON.stringify(obj, null, 2) : '—'; },
+    envName(id)  { return this.envs.find(e => e.id === id)?.name || '—'; },
+  };
+}
+
+/* =========================================================
+   Config (CRUD: products / envs / services / catalog / rules)
+   ========================================================= */
+function pageConfig() {
+  return {
+    tab: 'products',
+    tabs: [
+      { id: 'products',  label: 'Продукты'              },
+      { id: 'services',  label: 'Контейнеры OKD'        },
+      { id: 'okd',       label: 'OKD'                   },
+      { id: 'vms',       label: 'Виртуальные машины'    },
+      { id: 'catalog',   label: 'Каталог метрик'       },
+      { id: 'rules',     label: 'Правила рекомендаций' },
+      { id: 'dicts',     label: 'Справочники'           },
+    ],
+    products: [], envs: [], services: [], okdRows: [], vmRows: [], catalog: [], rules: [],
+    productEnvConfigs: [],
+    editingId: null, form: {}, err: '', saving: false,
+    /** Вкладка «Сервисы»: подсветка полей с ошибкой валидации / 409 */
+    svcFieldErr: {},
+    /** Вкладка «Сервисы»: уточнение редактирования при дублях id (контекст PEC) */
+    editingServiceKey: null,
+    expandedSvcKey: null,
+    expandedProductId: null,
+    productEnvDraft: {},
+    savingEnvs: false,
+    svcMetrics: {},
+    togglingMetric: null,
+    // keycloak-метрики продуктов: { [pecId]: [...] }
+    pecMetrics: {},
+    togglingPecMetric: null,
+    expandedPecMetricId: null,   // "pecId_metricId" раскрытого редактора шаблона
+    editingPecMetricId:  null,   // "pecId_metricId" метрики в режиме редактирования
+    pecMetricTplDraft: {},       // { [pecId_metricId]: jsonString }
+    pecMetricTplErr: {},
+    savingPecTpl: false,
+
+    // Фильтры вкладки «Контейнеры OKD»
+    svcFilterProduct: '',
+    svcFilterName: '',
+
+    okdFilterProduct: '',
+    okdFilterEnv: '',
+    editingOkdId: null,
+    okdEditNamespace: '',
+    /** OKD: форма создания записи OKD */
+    showNewOkdForm: false,
+    newOkdForm: { product_id: '', environment_id: '', namespace: '' },
+    okdCreateErrFields: {},
+    expandedOkdId: null,
+    okdMetrics: {},
+    togglingOkdMetric: null,
+
+    vmFilterProduct: '',
+    vmFilterEnv: '',
+    showNewVmForm: false,
+    newVmForm: { product_id: '', environment_id: '', host_name: '', ip: '' },
+    vmCreateErrFields: {},
+    editingVmId: null,
+    vmEditForm: { host_name: '', ip: '' },
+    expandedVmId: null,
+    vmMetrics: {},
+    togglingVmMetric: null,
+
+    /** Импорт инфраструктуры из CSV (вкладка «Продукты»). */
+    importingCsv: false,
+    csvImportHint: '',
+
+    // Фильтры вкладки «Каталог метрик»
+    catFilterInfra: '',
+    catFilterCode: '',
+
+    // Редактирование шаблона каталога
+    expandedCatalogId: null,
+    catalogTplDraft:   {},
+    catalogTplErr:     {},
+    savingTpl:         false,
+
+    // Фильтры вкладки «Правила рекомендаций»
+    ruleFilterInfra: '',
+    ruleFilterName: '',
+    ruleFilterMetric: '',
+
+    get filteredRules() {
+      const name   = this.ruleFilterName.trim().toLowerCase();
+      const metric = this.ruleFilterMetric.trim().toUpperCase();
+      return this.rules.filter(r =>
+        (!this.ruleFilterInfra || r.infra_type === this.ruleFilterInfra) &&
+        (!name   || r.name.toLowerCase().includes(name)) &&
+        (!metric || (r.formula || '').toUpperCase().includes(metric))
+      );
+    },
+
+    get filteredCatalog() {
+      const q = this.catFilterCode.trim().toLowerCase();
+      return this.catalog.filter(m =>
+        (!this.catFilterInfra || m.infra_type === this.catFilterInfra) &&
+        (!q || m.code.toLowerCase().includes(q))
+      );
+    },
+
+    get filteredConfigServices() {
+      const q = this.svcFilterName.trim().toLowerCase();
+      const fp = this.svcFilterProduct ? String(this.svcFilterProduct) : '';
+      const onlyOkd = (this.services || []).filter(s =>
+        s.infra_type === 'okd_container' &&
+        (!fp || String(s.product_id ?? '') === fp) &&
+        (!q
+          || s.code.toLowerCase().includes(q)
+          || (s.name && String(s.name).toLowerCase().includes(q)))
+      );
+      // Дедупликация по container.id: активность метрик действует на все контуры
+      const byId = new Map();
+      for (const s of onlyOkd) {
+        if (s?.id == null) continue;
+        if (!byId.has(s.id)) byId.set(s.id, s);
+      }
+      return Array.from(byId.values()).sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+    },
+
+    get filteredOkdRows() {
+      const fp = this.okdFilterProduct ? String(this.okdFilterProduct) : '';
+      const fe = this.okdFilterEnv ? String(this.okdFilterEnv) : '';
+      return (this.okdRows || []).filter(o =>
+        (!fp || String(o.product_id ?? '') === fp) &&
+        (!fe || String(o.environment_id ?? '') === fe)
+      );
+    },
+
+    get filteredVmRows() {
+      const fp = this.vmFilterProduct ? String(this.vmFilterProduct) : '';
+      const fe = this.vmFilterEnv ? String(this.vmFilterEnv) : '';
+      return (this.vmRows || []).filter(v =>
+        (!fp || String(v.product_id ?? '') === fp) &&
+        (!fe || String(v.environment_id ?? '') === fe)
+      );
+    },
+
+    okdsForServiceForm() {
+      const pid = this.form.application_id != null && this.form.application_id !== ''
+        ? Number(this.form.application_id)
+        : null;
+      if (pid == null || Number.isNaN(pid)) return [];
+      return (this.okdRows || []).filter(o => Number(o.product_id) === pid);
+    },
+
+    /**
+     * После <template x-for> внутри <select> опции появляются на следующий микротик —
+     * без этого нативный select часто остаётся на «—», хотя x-model уже задан.
+     */
+    syncSelectFromForm(el, field) {
+      const run = () => {
+        if (!el || el.tagName !== 'SELECT') return;
+        const v = this.form[field];
+        if (v === '' || v == null) return;
+        el.value = String(v);
+        // синхронизация с x-model на <select> (только el.value недостаточно)
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      if (typeof Alpine !== 'undefined' && Alpine.nextTick) {
+        Alpine.nextTick(() => Alpine.nextTick(run));
+      } else {
+        queueMicrotask(() => queueMicrotask(run));
+      }
+    },
+
+    /** Валидация формы сервиса перед сохранением */
+    validateServiceForSave(isNew) {
+      this.svcFieldErr = {};
+      let ok = true;
+      const code = this.form.code != null ? String(this.form.code).trim() : '';
+      if (!code) {
+        this.svcFieldErr.code = true;
+        ok = false;
+      }
+      if (isNew) {
+        if (this.form.application_id === '' || this.form.application_id == null) {
+          this.svcFieldErr.application_id = true;
+          ok = false;
+        }
+        if (this.form.okd_id === '' || this.form.okd_id == null) {
+          this.svcFieldErr.okd_id = true;
+          ok = false;
+        }
+      } else {
+        if (this.form.okd_id === '' || this.form.okd_id == null) {
+          this.svcFieldErr.okd_id = true;
+          ok = false;
+        }
+        if (this.form.okd_pod_id === '' || this.form.okd_pod_id == null) {
+          this.svcFieldErr.okd_id = true;
+          ok = false;
+        }
+      }
+      return ok;
+    },
+
+    svcContextKey(s) {
+      return svcContextKey(s);
+    },
+
+    async saveNewOkd() {
+      this.err = '';
+      this.okdCreateErrFields = {};
+      const pid = String(this.newOkdForm.product_id || '').trim();
+      const eid = String(this.newOkdForm.environment_id || '').trim();
+      const ns = (this.newOkdForm.namespace && String(this.newOkdForm.namespace).trim()) || '';
+      if (!pid) this.okdCreateErrFields.product_id = true;
+      if (!eid) this.okdCreateErrFields.environment_id = true;
+      if (!ns) this.okdCreateErrFields.namespace = true;
+      if (!pid || !eid || !ns) {
+        this.err = 'Выберите продукт и контур, укажите namespace кластера.';
+        return;
+      }
+      this.saving = true;
+      try {
+        await post('/okd/', {
+          product_id: Number(pid),
+          environment_id: Number(eid),
+          namespace: ns,
+        });
+        this.newOkdForm = { product_id: '', environment_id: '', namespace: '' };
+        this.showNewOkdForm = false;
+        await this.load();
+      } catch (e) {
+        if (e.status === 409) {
+          this.okdCreateErrFields.namespace = true;
+        }
+        this.err = 'Не удалось создать OKD: ' + e.message;
+      }
+      this.saving = false;
+    },
+
+    beginEditOkd(o) {
+      if (this.expandedOkdId === o.id) this.expandedOkdId = null;
+      this.editingOkdId = o.id;
+      this.okdEditNamespace = o.namespace || '';
+      this.err = '';
+    },
+    cancelEditOkd() {
+      this.editingOkdId = null;
+      this.okdEditNamespace = '';
+    },
+    async saveOkdEdit(id) {
+      this.err = '';
+      const ns = (this.okdEditNamespace && String(this.okdEditNamespace).trim()) || '';
+      if (!ns) {
+        this.err = 'Укажите namespace.';
+        return;
+      }
+      this.saving = true;
+      try {
+        await patch('/okd/' + id, { namespace: ns });
+        this.cancelEditOkd();
+        await this.load();
+      } catch (e) {
+        this.err = 'Не удалось сохранить OKD: ' + e.message;
+      }
+      this.saving = false;
+    },
+    async deleteOkd(o) {
+      if (
+        !confirm(
+          'Удалить OKD «' +
+            (o.namespace || '') +
+            '»? Будут удалены привязки сервисов к этому кластеру (okd_pod) и конфиги сбора метрик кластера; сами сервисы останутся.',
+        )
+      ) {
+        return;
+      }
+      this.err = '';
+      try {
+        await del('/okd/' + o.id);
+        if (this.expandedOkdId === o.id) this.expandedOkdId = null;
+        if (this.okdMetrics[o.id]) delete this.okdMetrics[o.id];
+        if (this.editingOkdId === o.id) this.cancelEditOkd();
+        await this.load();
+      } catch (e) {
+        this.err = 'Не удалось удалить OKD: ' + e.message;
+      }
+    },
+
+    async saveNewVm() {
+      this.err = '';
+      this.vmCreateErrFields = {};
+      const pid = String(this.newVmForm.product_id || '').trim();
+      const eid = String(this.newVmForm.environment_id || '').trim();
+      const hn = (this.newVmForm.host_name && String(this.newVmForm.host_name).trim()) || '';
+      const ip = (this.newVmForm.ip && String(this.newVmForm.ip).trim()) || '';
+      if (!pid) this.vmCreateErrFields.product_id = true;
+      if (!eid) this.vmCreateErrFields.environment_id = true;
+      if (!hn && !ip) this.vmCreateErrFields.host_ip = true;
+      if (!pid || !eid || (!hn && !ip)) {
+        this.err = 'Выберите продукт и контур, укажите host name и/или IP.';
+        return;
+      }
+      this.saving = true;
+      try {
+        await post('/virtual-machine/', {
+          product_id: Number(pid),
+          environment_id: Number(eid),
+          host_name: hn || null,
+          ip: ip || null,
+        });
+        this.newVmForm = { product_id: '', environment_id: '', host_name: '', ip: '' };
+        this.showNewVmForm = false;
+        await this.load();
+      } catch (e) {
+        this.err = 'Не удалось создать ВМ: ' + e.message;
+      }
+      this.saving = false;
+    },
+    beginEditVm(v) {
+      if (this.expandedVmId === v.id) this.expandedVmId = null;
+      this.editingVmId = v.id;
+      this.vmEditForm = { host_name: v.host_name || '', ip: v.ip || '' };
+      this.err = '';
+    },
+    cancelEditVm() {
+      this.editingVmId = null;
+      this.vmEditForm = { host_name: '', ip: '' };
+    },
+    async saveVmEdit(id) {
+      this.err = '';
+      const hn = (this.vmEditForm.host_name && String(this.vmEditForm.host_name).trim()) || '';
+      const ip = (this.vmEditForm.ip && String(this.vmEditForm.ip).trim()) || '';
+      if (!hn && !ip) {
+        this.err = 'Укажите host name и/или IP.';
+        return;
+      }
+      this.saving = true;
+      try {
+        await patch('/virtual-machine/' + id, { host_name: hn || null, ip: ip || null });
+        this.cancelEditVm();
+        await this.load();
+      } catch (e) {
+        this.err = 'Не удалось сохранить ВМ: ' + e.message;
+      }
+      this.saving = false;
+    },
+    async deleteVm(v) {
+      const label = v.host_name || v.ip || 'запись';
+      if (
+        !confirm(
+          'Удалить виртуальную машину «' +
+            label +
+            '»? Будут удалены конфиги сбора метрик (vm_collect_config) для этой ВМ.',
+        )
+      ) {
+        return;
+      }
+      this.err = '';
+      try {
+        await del('/virtual-machine/' + v.id);
+        if (this.expandedVmId === v.id) this.expandedVmId = null;
+        if (this.vmMetrics[v.id]) delete this.vmMetrics[v.id];
+        if (this.editingVmId === v.id) this.cancelEditVm();
+        await this.load();
+      } catch (e) {
+        this.err = 'Не удалось удалить ВМ: ' + e.message;
+      }
+    },
+
+    AGGREGATIONS: [
+      { value: 'max',  label: 'max — максимум за период'     },
+      { value: 'min',  label: 'min — минимум за период'      },
+      { value: 'avg',  label: 'avg — среднее за период'      },
+      { value: 'last', label: 'last — последнее значение'    },
+    ],
+    HANDLER_TYPES: [
+      { value: 'prometheus', label: 'Prometheus / PromQL',   desc: 'OKD, VM, Docker (cAdvisor) — опрос через Prometheus Query API' },
+      { value: 'keycloak',  label: 'Keycloak Events API',  desc: 'Авторизация / выход / ошибки входа через Keycloak REST Events' },
+      { value: 'docker',    label: 'Docker API',           desc: 'Метрики контейнеров напрямую через Docker Engine API' },
+    ],
+    // Справочники из БД (загружаются при load(); используются в табе "Справочники")
+    dictHandlerTypes: [],
+    dictAggregationPolicies: [],
+    dictInfraTypes: [],
+    TEMPLATE_VARS: [
+      { name: '{namespace}', infra: null,        desc: 'OKD namespace' },
+      { name: '{container}', infra: null,        desc: 'Код сервиса (service.code)' },
+      { name: '{hostname}',  infra: null,        desc: 'Имя (service.name) в шаблоне сбора' },
+      { name: '{node-exporter-port}', infra: 'vm', desc: 'node-exporter-port — порт экспортера метрик на хосте' },
+      { name: '{realm}',     infra: 'keycloak',  desc: 'Keycloak realm в конфиге product_environment (keycloak_realm)' },
+    ],
+
+    catalogTemplateVars(infraType) {
+      if (infraType === 'keycloak') {
+        return this.TEMPLATE_VARS.filter(v => v.infra === 'keycloak');
+      }
+      if (infraType === 'vm') {
+        return this.TEMPLATE_VARS.filter(v => v.infra !== 'keycloak');
+      }
+      return this.TEMPLATE_VARS.filter(v => v.infra !== 'keycloak');
+    },
+    STATUSES: [
+      { value: 'add_cpu',         label: '▲ Увеличить CPU'     },
+      { value: 'reduce_cpu',      label: '▼ Снизить CPU'       },
+      { value: 'add_ram',         label: '▲ Увеличить RAM'     },
+      { value: 'reduce_ram',      label: '▼ Снизить RAM'       },
+      { value: 'expand_disk',     label: '▲ Расширить диск'    },
+      { value: 'overload',        label: '! Перегрузка'        },
+      { value: 'security_review', label: '⚠ Проверить безоп.' },
+      { value: 'ok',              label: '✓ Норма'             },
+    ],
+
+    /** Краткий текст по счётчикам ответа POST /infra/import (поля в snake_case). */
+    formatCsvImportResult(data) {
+      if (!data || typeof data !== 'object') {
+        return 'Импорт выполнен.';
+      }
+      const n = (k) => (data[k] != null ? data[k] : '—');
+      return (
+        `Строк в файле: ${n('rows_total')}, уникальных: ${n('rows_unique')}, ` +
+        `дубликатов в файле пропущено: ${n('skipped_duplicate_in_file')}. ` +
+        `Создано — продуктов: ${n('created_products')}, связей продукт–контур: ${n('created_pec')}, ` +
+        `OKD: ${n('created_okd')}, ВМ: ${n('created_vm')}. ` +
+        `Уже было (пропуск): OKD ${n('skipped_okd_idempotent')}, ВМ ${n('skipped_vm_idempotent')}.`
+      );
+    },
+
+    openCsvImportPicker() {
+      this.csvImportHint = '';
+      const el = this.$refs.csvImportInput;
+      if (el) el.click();
+    },
+
+    async onCsvImportChange(ev) {
+      const input = ev.target;
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      this.importingCsv = true;
+      this.err = '';
+      this.csvImportHint = '';
+      try {
+        const fd = new FormData();
+        fd.append('file', file, file.name);
+        const data = await postFormData('/infra/import', fd);
+        this.csvImportHint = this.formatCsvImportResult(data);
+        await this.load();
+      } catch (e) {
+        console.error(e);
+        this.err = 'Импорт CSV: ' + (e.message || String(e));
+      } finally {
+        this.importingCsv = false;
+      }
+    },
+
+    /**
+     * Экспорт OKD и ВМ в CSV — тот же формат, что и для POST /infra/import (разделитель «;», заголовок как у парсера).
+     * Символы «;» и переносы строк в полях заменяются, иначе файл нельзя будет снова импортировать.
+     */
+    downloadInfraCsvExport() {
+      const sanitize = (s) =>
+        String(s ?? '')
+          .replace(/\r\n|\r|\n/g, ' ')
+          .replace(/;/g, ',')
+          .trim();
+      const prodById = new Map((this.products || []).map((p) => [p.id, p]));
+      const envById = new Map((this.envs || []).map((e) => [e.id, e]));
+      const out = [];
+      for (const o of this.okdRows || []) {
+        const p = prodById.get(o.product_id);
+        const e = envById.get(o.environment_id);
+        const ns = sanitize(o.namespace);
+        if (!p || !e || !ns) continue;
+        out.push({
+          pc: sanitize(p.code),
+          pn: sanitize(p.name),
+          k: sanitize(e.code),
+          t: 'OKD',
+          n: ns,
+        });
+      }
+      for (const v of this.vmRows || []) {
+        const p = prodById.get(v.product_id);
+        const e = envById.get(v.environment_id);
+        const hn = sanitize(v.host_name);
+        if (!p || !e || !hn) continue;
+        out.push({
+          pc: sanitize(p.code),
+          pn: sanitize(p.name),
+          k: sanitize(e.code),
+          t: 'VM',
+          n: hn,
+        });
+      }
+      out.sort((a, b) => {
+        const x = a.pc.localeCompare(b.pc, 'ru', { sensitivity: 'base' });
+        if (x) return x;
+        const y = a.k.localeCompare(b.k, 'ru', { sensitivity: 'base' });
+        if (y) return y;
+        const z = a.t.localeCompare(b.t);
+        if (z) return z;
+        return a.n.localeCompare(b.n, 'ru', { sensitivity: 'base' });
+      });
+      const header = 'product_code;product_name;kontur;type;name';
+      const lines = out.map((r) => `${r.pc};${r.pn};${r.k};${r.t};${r.n}`);
+      const csv = '\uFEFF' + header + '\n' + lines.join('\n') + '\n';
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const fname = `infra-export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+      a.href = url;
+      a.download = fname;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+
+    async load() {
+      this.err = '';
+      this.svcFieldErr = {};
+      this.editingOkdId = null;
+      this.okdEditNamespace = '';
+      this.showNewOkdForm = false;
+      this.okdCreateErrFields = {};
+      this.editingVmId = null;
+      this.vmEditForm = { host_name: '', ip: '' };
+      this.showNewVmForm = false;
+      this.newVmForm = { product_id: '', environment_id: '', host_name: '', ip: '' };
+      this.vmCreateErrFields = {};
+      // После импорта CSV / правок в БД кэши метрик иначе показывают старые «выключено» без повторного GET.
+      this.expandedOkdId = null;
+      this.expandedVmId = null;
+      this.expandedSvcKey = null;
+      this.okdMetrics = {};
+      this.vmMetrics = {};
+      this.svcMetrics = {};
+      try {
+        const [p, e, s, okd, vm, c, r, pec, dHandlers, dAgg, dInfra] = await Promise.all([
+          get('/product/'), get('/environment/'), get('/service/'),
+          get('/okd/'), get('/virtual-machine/'),
+          get('/metric-catalog/'), get('/recommendation-rules/'),
+          get('/product-env-config/'),
+          get('/dict/handler-types'),
+          get('/dict/aggregation-policies'),
+          get('/dict/infra-types'),
+        ]);
+        this.products = p; this.envs = e; this.services = s;
+        this.okdRows = okd; this.vmRows = vm;
+        this.catalog = c; this.rules = r;
+        this.productEnvConfigs = pec;
+        this.dictHandlerTypes = dHandlers || [];
+        this.dictAggregationPolicies = dAgg || [];
+        this.dictInfraTypes = dInfra || [];
+      } catch (e) {
+        console.error(e);
+        this.err = 'Не удалось загрузить конфигурацию: ' + (e.message || String(e));
+      }
+    },
+
+    startNew(defaults = {}) {
+      this.editingId = 'new';
+      this.editingServiceKey = null;
+      this.form = { ...defaults };
+      this.err = '';
+      this.svcFieldErr = {};
+    },
+    startEdit(item) {
+      this.editingId = item.id;
+      if (this.tab === 'services') {
+        // Сначала form, потом editingServiceKey — иначе x-if на селектах монтируется со старыми значениями
+        this.form = {
+          code: item.code,
+          name: item.name != null && item.name !== '' ? item.name : item.code,
+          application_id:
+            item.product_id != null && item.product_id !== ''
+              ? String(item.product_id)
+              : '',
+          okd_id:
+            item.okd_id != null && item.okd_id !== '' ? String(item.okd_id) : '',
+          okd_pod_id:
+            item.okd_pod_id != null && item.okd_pod_id !== ''
+              ? String(item.okd_pod_id)
+              : '',
+        };
+        this.editingServiceKey = svcContextKey(item);
+      } else {
+        this.editingServiceKey = null;
+        this.form = { ...item };
+      }
+      this.err = '';
+      this.svcFieldErr = {};
+    },
+    cancelEdit() {
+      this.editingId = null;
+      this.editingServiceKey = null;
+      this.form = {};
+      this.svcFieldErr = {};
+    },
+
+    async save(type) {
+      const endpoints = {
+        product:     '/product/',
+        environment: '/environment/',
+        service:     '/service/',
+        catalog:     '/metric-catalog/',
+        rule:        '/recommendation-rules/',
+      };
+      const lists = {
+        product: 'products', environment: 'envs',
+        service: 'services', catalog: 'catalog', rule: 'rules',
+      };
+      const ep   = endpoints[type];
+      const list = lists[type];
+      this.saving = true;
+      try {
+        if (type === 'service') {
+          const isNew = this.editingId === 'new';
+          if (!this.validateServiceForSave(isNew)) {
+            this.err = 'Исправьте ошибки в форме (поля подсвечены).';
+            this.saving = false;
+            return;
+          }
+          const name =
+            (this.form.name && String(this.form.name).trim())
+            || (this.form.code && String(this.form.code).trim())
+            || 'svc';
+          const payload = {
+            code: (this.form.code && String(this.form.code).trim()) || 'svc',
+            name,
+            product_id: Number(this.form.application_id),
+          };
+          if (isNew) {
+            const created = await post(ep, payload);
+            const oid = this.form.okd_id != null && this.form.okd_id !== ''
+              ? Number(this.form.okd_id)
+              : null;
+            if (oid != null && !Number.isNaN(oid)) {
+              await post('/okd-pod/', { okd_id: oid, service_id: created.id });
+            }
+          } else {
+            await put(ep + this.editingId, payload);
+            const podId = this.form.okd_pod_id != null && this.form.okd_pod_id !== ''
+              ? Number(this.form.okd_pod_id)
+              : null;
+            const newOid = this.form.okd_id != null && this.form.okd_id !== ''
+              ? Number(this.form.okd_id)
+              : null;
+            if (podId != null && !Number.isNaN(podId) && newOid != null && !Number.isNaN(newOid)) {
+              await patch('/okd-pod/' + podId, { okd_id: newOid });
+            }
+          }
+          this.svcFieldErr = {};
+          await this.load();
+          this.cancelEdit();
+          this.saving = false;
+          return;
+        }
+        if (type === 'product') {
+          const isNew = this.editingId === 'new';
+          const payload = {
+            code: (this.form.code && String(this.form.code).trim()) || '',
+            name: (this.form.name && String(this.form.name).trim()) || '',
+          };
+          let item;
+          if (isNew) {
+            item = await post(ep, payload);
+            this.products = [...this.products, item];
+          } else {
+            item = await put(ep + this.editingId, payload);
+            this.products = this.products.map(x => x.id === item.id ? item : x);
+          }
+          this.cancelEdit();
+          if (isNew) {
+            this._initProductEnvDraft(item.id);
+            this.expandedProductId = item.id;
+          }
+          this.saving = false;
+          return;
+        }
+        let item;
+        const isNew = this.editingId === 'new';
+        if (isNew) {
+          item = await post(ep, this.form);
+          this[list] = [...this[list], item];
+        } else {
+          item = await put(ep + this.editingId, this.form);
+          this[list] = this[list].map(x => x.id === item.id ? item : x);
+        }
+        this.cancelEdit();
+      } catch (e) {
+        if (e.status === 409 && this.tab === 'services') {
+          this.svcFieldErr = { ...this.svcFieldErr, okd_id: true };
+        }
+        this.err = 'Ошибка сохранения: ' + e.message;
+      }
+      this.saving = false;
+    },
+
+    async del(type, id) {
+      const labels = { product: 'продукт', environment: 'контур',
+                       service: 'сервис', catalog: 'метрику', rule: 'правило' };
+      if (!confirm('Удалить ' + labels[type] + '?')) return;
+      const endpoints = { product: '/product/', environment: '/environment/',
+                          service: '/service/', catalog: '/metric-catalog/',
+                          rule: '/recommendation-rules/' };
+      const lists = { product: 'products', environment: 'envs',
+                      service: 'services', catalog: 'catalog', rule: 'rules' };
+      try {
+        await del(endpoints[type] + id);
+        if (type === 'service') {
+          this.cancelEdit();
+          await this.load();
+          this.expandedSvcKey = null;
+        } else {
+          this[lists[type]] = this[lists[type]].filter(x => x.id !== id);
+        }
+      } catch (e) { this.err = 'Ошибка удаления: ' + e.message; }
+    },
+
+    // ── Шаблон метрики каталога ───────────────────────────────────────────────
+
+    toggleCatalogExpand(metricId) {
+      if (this.expandedCatalogId === metricId) {
+        this.expandedCatalogId = null;
+        return;
+      }
+      const m = this.catalog.find(x => x.id === metricId);
+      this.catalogTplDraft[metricId] = m?.default_request_template
+        ? JSON.stringify(m.default_request_template, null, 2)
+        : '';
+      this.catalogTplErr[metricId] = '';
+      this.expandedCatalogId = metricId;
+    },
+
+    async saveCatalogTpl(metricId) {
+      const tplStr = (this.catalogTplDraft[metricId] || '').trim();
+      let tpl = null;
+      if (tplStr) {
+        try {
+          tpl = JSON.parse(tplStr);
+        } catch (e) {
+          this.catalogTplErr[metricId] = 'Некорректный JSON: ' + e.message;
+          return;
+        }
+      }
+      this.catalogTplErr[metricId] = '';
+      this.savingTpl = true;
+      try {
+        const m = this.catalog.find(x => x.id === metricId);
+        const updated = await put('/metric-catalog/' + metricId, {
+          ...m,
+          default_request_template: tpl,
+        });
+        this.catalog = this.catalog.map(x => x.id === updated.id ? updated : x);
+        this.catalogTplDraft[metricId] = updated.default_request_template
+          ? JSON.stringify(updated.default_request_template, null, 2)
+          : '';
+      } catch (e) {
+        this.catalogTplErr[metricId] = 'Ошибка сохранения: ' + e.message;
+      }
+      this.savingTpl = false;
+    },
+
+    // ── Контуры продукта ──────────────────────────────────────────────────────
+
+    async toggleProductExpand(productId) {
+      if (this.expandedProductId === productId) {
+        this.expandedProductId = null;
+        return;
+      }
+      this._initProductEnvDraft(productId);
+      this.expandedProductId = productId;
+      // Загрузить метрики для всех активных конфигов продукта
+      const pecIds = this.productEnvConfigs
+        .filter(c => c.product_id === productId)
+        .map(c => c.id);
+      await Promise.all(pecIds.map(id => this.loadPecMetrics(id)));
+    },
+
+    _initProductEnvDraft(productId) {
+      const draft = {};
+      for (const e of this.envs) {
+        const cfg = this.productEnvConfigs.find(
+          c => c.product_id === productId && c.environment_id === e.id
+        );
+        draft[e.id] = {
+          active:         !!cfg,
+          keycloak_realm: cfg?.keycloak_realm || '',
+          config_id:      cfg?.id || null,
+        };
+      }
+      this.productEnvDraft = { ...this.productEnvDraft, [productId]: draft };
+    },
+
+    async saveProductEnvs(productId) {
+      const draft = this.productEnvDraft[productId];
+      if (!draft) return;
+      this.savingEnvs = true;
+      this.err = '';
+      try {
+        for (const [envIdStr, d] of Object.entries(draft)) {
+          const envId = parseInt(envIdStr);
+          if (d.active) {
+            const payload = {
+              product_id:      productId,
+              environment_id: envId,
+              keycloak_realm:  d.keycloak_realm || null,
+            };
+            if (d.config_id) {
+              const updated = await put('/product-env-config/' + d.config_id, payload);
+              this.productEnvConfigs = this.productEnvConfigs.map(c => c.id === updated.id ? updated : c);
+            } else {
+              const created = await post('/product-env-config/', payload);
+              this.productEnvConfigs = [...this.productEnvConfigs, created];
+              draft[envIdStr].config_id = created.id;
+            }
+          } else if (!d.active && d.config_id) {
+            await del('/product-env-config/' + d.config_id);
+            this.productEnvConfigs = this.productEnvConfigs.filter(c => c.id !== d.config_id);
+            draft[envIdStr].config_id = null;
+          }
+        }
+        this._initProductEnvDraft(productId);
+        // Загрузить метрики для новых конфигов
+        const pecIds = this.productEnvConfigs
+          .filter(c => c.product_id === productId)
+          .map(c => c.id);
+        await Promise.all(pecIds.map(id => {
+          if (!this.pecMetrics[id]) return this.loadPecMetrics(id);
+        }));
+      } catch (e) { this.err = 'Ошибка сохранения контуров: ' + e.message; }
+      this.savingEnvs = false;
+    },
+
+    productEnvDraftFor(productId) {
+      return this.productEnvDraft[productId] || {};
+    },
+
+    productActiveEnvCount(productId) {
+      return this.productEnvConfigs.filter(c => c.product_id === productId).length;
+    },
+
+    // ── Keycloak-метрики продукт-контура ─────────────────────────────────────
+
+    async loadPecMetrics(pecId) {
+      if (!pecId) return;
+      const metrics = await get(`/product-env-config/${pecId}/metrics`);
+      this.pecMetrics = { ...this.pecMetrics, [pecId]: metrics };
+    },
+
+    async togglePecMetric(pecId, metricId, currentEnabled) {
+      const key = `${pecId}_${metricId}`;
+      this.togglingPecMetric = key;
+      try {
+        const newEnabled = !currentEnabled;
+        await patch(`/product-env-config/${pecId}/metrics/${metricId}/toggle?enabled=${newEnabled}`, {});
+        const list = this.pecMetrics[pecId];
+        if (list) {
+          const idx = list.findIndex(m => m.metric_id === metricId);
+          if (idx >= 0) list[idx] = { ...list[idx], enabled: newEnabled, config_id: list[idx].config_id || 1 };
+        }
+      } catch (e) { alert('Ошибка: ' + e.message); }
+      this.togglingPecMetric = null;
+    },
+
+    // Применить подстановку {realm} к шаблону для режима чтения
+    resolvePecTpl(tplObj, realm) {
+      if (!tplObj) return '';
+      const raw = JSON.stringify(tplObj, null, 2);
+      return raw.replace(/\{realm\}/g, realm || '—');
+    },
+
+    // Эффективный шаблон метрики (кастомный или дефолтный)
+    effectivePecTpl(pecId, metricId) {
+      const list = this.pecMetrics[pecId] || [];
+      const m = list.find(x => x.metric_id === metricId);
+      return m?.request_data ?? m?.default_request_template ?? null;
+    },
+
+    togglePecMetricExpand(pecId, metricId) {
+      const key = `${pecId}_${metricId}`;
+      if (this.expandedPecMetricId === key) {
+        this.expandedPecMetricId = null;
+        this.editingPecMetricId  = null;
+        return;
+      }
+      const tpl = this.effectivePecTpl(pecId, metricId);
+      this.pecMetricTplDraft[key] = tpl ? JSON.stringify(tpl, null, 2) : '';
+      this.pecMetricTplErr[key]   = '';
+      this.editingPecMetricId     = null;   // открываем в режиме чтения
+      this.expandedPecMetricId    = key;
+    },
+
+    // Переключить в режим редактирования
+    enterPecEdit(pecId, metricId) {
+      const key = `${pecId}_${metricId}`;
+      this.pecMetricTplErr[key] = '';
+      this.editingPecMetricId   = key;
+    },
+
+    // Отменить редактирование — восстановить черновик из данных
+    cancelPecEdit(pecId, metricId) {
+      const key = `${pecId}_${metricId}`;
+      const tpl = this.effectivePecTpl(pecId, metricId);
+      this.pecMetricTplDraft[key] = tpl ? JSON.stringify(tpl, null, 2) : '';
+      this.pecMetricTplErr[key]   = '';
+      this.editingPecMetricId     = null;
+    },
+
+    async savePecMetricTpl(pecId, metricId) {
+      const key = `${pecId}_${metricId}`;
+      const tplStr = (this.pecMetricTplDraft[key] || '').trim();
+      let tpl = null;
+      if (tplStr) {
+        try { tpl = JSON.parse(tplStr); }
+        catch (e) { this.pecMetricTplErr[key] = 'Некорректный JSON: ' + e.message; return; }
+      }
+      this.pecMetricTplErr[key] = '';
+      this.savingPecTpl = true;
+      try {
+        const list = this.pecMetrics[pecId] || [];
+        const m = list.find(x => x.metric_id === metricId);
+        await post(`/product-env-config/${pecId}/metrics/${metricId}/template`,
+          { enabled: m?.enabled || false, request_data: tpl });
+        const idx = list.findIndex(x => x.metric_id === metricId);
+        if (idx >= 0) list[idx] = { ...list[idx], request_data: tpl, config_id: list[idx].config_id || 1 };
+        this.pecMetricTplDraft[key] = tpl ? JSON.stringify(tpl, null, 2) : '';
+        this.editingPecMetricId  = null;   // вернуться в режим чтения
+      } catch (e) { this.pecMetricTplErr[key] = 'Ошибка: ' + e.message; }
+      this.savingPecTpl = false;
+    },
+
+    async resetPecMetricTpl(pecId, metricId) {
+      if (!confirm('Сбросить шаблон к значению по умолчанию?')) return;
+      const key = `${pecId}_${metricId}`;
+      try {
+        await patch(`/product-env-config/${pecId}/metrics/${metricId}/reset-template`, {});
+        const list = this.pecMetrics[pecId] || [];
+        const idx = list.findIndex(x => x.metric_id === metricId);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], request_data: null };
+          const key = `${pecId}_${metricId}`;
+          const defTpl = list[idx].default_request_template ?? null;
+          this.pecMetricTplDraft[key] = defTpl ? JSON.stringify(defTpl, null, 2) : '';
+        }
+        this.editingPecMetricId = null;
+      } catch (e) { alert('Ошибка: ' + e.message); }
+    },
+
+    pecMetricIsOverride(pecId, metricId) {
+      const list = this.pecMetrics[pecId] || [];
+      const m = list.find(x => x.metric_id === metricId);
+      return !!(m?.config_id && m?.request_data !== null && m?.request_data !== undefined);
+    },
+
+    pecConfigId(productId, envId) {
+      return this.productEnvConfigs.find(c => c.product_id === productId && c.environment_id === envId)?.id || null;
+    },
+
+    // ── Справочники ───────────────────────────────────────────────────────────
+
+    productName(id)   { return this.products.find(p => p.id === id)?.name || '—'; },
+    envName(id)       { return this.envs.find(e => e.id === id)?.name || '—'; },
+    metricName(id)    { return this.catalog.find(m => m.id === id)?.name || '—'; },
+    statusLabel(s)    { return this.STATUSES.find(x => x.value === s)?.label || s; },
+    aggLabel(a)       { return this.AGGREGATIONS.find(x => x.value === a)?.label || (a || 'max'); },
+
+    // Метрики каталога для выбранного infra_type (подсказка в редакторе правил)
+    catalogForInfra(infra) {
+      return this.catalog.filter(m => m.infra_type === infra);
+    },
+
+    async toggleExpand(row) {
+      const svcKey = svcContextKey(row);
+      const svcId = row.id;
+      if (svcId == null) return;
+      if (this.expandedSvcKey === svcKey) {
+        this.expandedSvcKey = null;
+        return;
+      }
+      this.expandedSvcKey = svcKey;
+      if (!this.svcMetrics[svcId]) {
+        // Как кнопка «Синхронизировать»: создаёт недостающие конфиги, иначе переключатели «выкл» до ручного POST
+        this.svcMetrics[svcId] = await post(
+          `/service/${svcId}/metrics/init?catalog_infra_type=okd_container`,
+          {},
+        );
+      }
+    },
+
+    async initMetrics(svcId) {
+      const metrics = await post(`/service/${svcId}/metrics/init?catalog_infra_type=okd_container`, {});
+      this.svcMetrics[svcId] = metrics;
+    },
+
+    async toggleOkdExpand(okdId) {
+      if (this.expandedOkdId === okdId) {
+        this.expandedOkdId = null;
+        return;
+      }
+      this.expandedOkdId = okdId;
+      if (!this.okdMetrics[okdId]) {
+        this.okdMetrics[okdId] = await post(`/okd/${okdId}/metrics/init?catalog_infra_type=okd`, {});
+      }
+    },
+
+    async initOkdMetrics(okdId) {
+      this.okdMetrics[okdId] = await post(`/okd/${okdId}/metrics/init?catalog_infra_type=okd`, {});
+    },
+
+    async toggleOkdMetric(okdId, metricId, currentEnabled) {
+      const key = `${okdId}_${metricId}`;
+      this.togglingOkdMetric = key;
+      try {
+        const newEnabled = !currentEnabled;
+        await patch(`/okd/${okdId}/metrics/${metricId}/toggle?enabled=${newEnabled}`, {});
+        const ms = this.okdMetrics[okdId];
+        const idx = ms.findIndex(m => m.metric_id === metricId);
+        if (idx >= 0) {
+          ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
+        }
+      } catch (e) { alert('Ошибка: ' + e.message); }
+      this.togglingOkdMetric = null;
+    },
+
+    async toggleVmExpand(vmId) {
+      if (this.expandedVmId === vmId) {
+        this.expandedVmId = null;
+        return;
+      }
+      this.expandedVmId = vmId;
+      if (!this.vmMetrics[vmId]) {
+        this.vmMetrics[vmId] = await post(
+          `/virtual-machine/${vmId}/metrics/init?catalog_infra_type=vm`,
+          {},
+        );
+      }
+    },
+
+    async initVmMetrics(vmId) {
+      this.vmMetrics[vmId] = await post(`/virtual-machine/${vmId}/metrics/init?catalog_infra_type=vm`, {});
+    },
+
+    async toggleVmMetric(vmId, metricId, currentEnabled) {
+      const key = `${vmId}_${metricId}`;
+      this.togglingVmMetric = key;
+      try {
+        const newEnabled = !currentEnabled;
+        await patch(`/virtual-machine/${vmId}/metrics/${metricId}/toggle?enabled=${newEnabled}`, {});
+        const ms = this.vmMetrics[vmId];
+        const idx = ms.findIndex(m => m.metric_id === metricId);
+        if (idx >= 0) {
+          ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
+        }
+      } catch (e) { alert('Ошибка: ' + e.message); }
+      this.togglingVmMetric = null;
+    },
+
+    async toggleMetric(svcId, metricId, currentEnabled) {
+      const key = `${svcId}_${metricId}`;
+      this.togglingMetric = key;
+      try {
+        const newEnabled = !currentEnabled;
+        await patch(`/service/${svcId}/metrics/${metricId}/toggle?enabled=${newEnabled}`, {});
+        const ms = this.svcMetrics[svcId];
+        const idx = ms.findIndex(m => m.metric_id === metricId);
+        if (idx >= 0) {
+          ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
+        }
+      } catch(e) { alert('Ошибка: ' + e.message); }
+      this.togglingMetric = null;
+    },
+  };
+}
+
+/* =========================================================
+   Коллекторы — журнал запусков и ручной запуск
+   ========================================================= */
+function pageCollectors() {
+  return {
+    runs: [],
+    products: [],
+    envs: [],
+    allServices: [],
+    okds: [],
+    vms: [],
+    metricsForObject: [],
+    limit: 50,
+    loading: false,
+    err: '',
+    runCollector: 'prometheus',
+    runFromDate: daysAgo(7).slice(0, 10),
+    runToDate:   daysAgo(1).slice(0, 10),
+    runProductId: '',
+    runEnvId: '',
+    runInfraType: '',
+    runObjectId: '',
+    runMetricId: '',
+    running: false,
+
+    get envEnabled() { return !!this.runProductId; },
+    get infraEnabled() { return !!(this.runProductId && this.runEnvId); },
+    get objectEnabled() { return !!(this.runProductId && this.runEnvId && this.runInfraType); },
+    get metricEnabled() { return !!(this.runProductId && this.runEnvId && this.runInfraType && this.runObjectId); },
+    get canStartRun() {
+      return !!(
+        this.runFromDate &&
+        this.runToDate &&
+        this.runProductId &&
+        this.runEnvId &&
+        this.runInfraType &&
+        !this.running &&
+        !this.loading
+      );
+    },
+
+    /** Плановый сбор: только период С/По, без фильтров (как CronJob). */
+    get canRunScheduledAll() {
+      if (!this.runFromDate || !this.runToDate || this.running || this.loading) return false;
+      if (this.runFromDate > this.runToDate) return false;
+      const t0 = Date.parse(this.runFromDate + 'T00:00:00Z');
+      const t1 = Date.parse(this.runToDate + 'T00:00:00Z');
+      if (!Number.isFinite(t0) || !Number.isFinite(t1)) return false;
+      const spanDays = Math.round((t1 - t0) / 86400000) + 1;
+      return spanDays >= 1 && spanDays <= 366;
+    },
+
+    get objectsForRun() {
+      const pid = this.runProductId ? String(this.runProductId) : '';
+      const eid = this.runEnvId ? String(this.runEnvId) : '';
+      if (!pid || !eid || !this.runInfraType) return [];
+      if (this.runInfraType === 'vm') {
+        return (this.vms || []).filter(v => String(v.product_id ?? '') === pid && String(v.environment_id ?? '') === eid);
+      }
+      if (this.runInfraType === 'okd') {
+        return (this.okds || []).filter(o => String(o.product_id ?? '') === pid && String(o.environment_id ?? '') === eid);
+      }
+      // okd_container
+      return (this.allServices || []).filter(s =>
+        (s.infra_type === 'okd_container' || s.infra_type === 'docker') &&
+        String(s.product_id ?? '') === pid &&
+        String(s.environment_id ?? '') === eid
+      );
+    },
+
+    objectLabel(o) {
+      if (!o) return '—';
+      if (this.runInfraType === 'vm') return (o.host_name || o.ip || ('vm#' + o.id));
+      if (this.runInfraType === 'okd') return (o.namespace || ('okd#' + o.id));
+      return (o.code || o.name || ('container#' + o.id));
+    },
+
+    resetAfterProduct() {
+      this.runEnvId = '';
+      this.resetAfterEnv();
+    },
+    resetAfterEnv() {
+      this.runInfraType = '';
+      this.resetAfterInfra();
+    },
+    resetAfterInfra() {
+      this.runObjectId = '';
+      this.resetAfterObject();
+    },
+    resetAfterObject() {
+      this.runMetricId = '';
+      this.metricsForObject = [];
+    },
+
+    setPresetPeriod(days) {
+      // Период = N полных дней, заканчивая вчерашним днём
+      const n = parseInt(days, 10);
+      if (Number.isNaN(n) || n <= 0) return;
+      this.runFromDate = daysAgo(n).slice(0, 10);
+      this.runToDate   = daysAgo(1).slice(0, 10);
+    },
+
+    setYesterday() {
+      const d = daysAgo(1).slice(0, 10);
+      this.runFromDate = d;
+      this.runToDate   = d;
+    },
+
+    resetRunFilters() {
+      this.runCollector = 'prometheus';
+      this.runFromDate = daysAgo(7).slice(0, 10);
+      this.runToDate   = daysAgo(1).slice(0, 10);
+      this.runProductId = '';
+      this.resetAfterProduct();
+      this.err = '';
+    },
+
+    async onProductChange() {
+      this.resetAfterProduct();
+    },
+    async onEnvChange() {
+      this.resetAfterEnv();
+    },
+    async onInfraChange() {
+      this.resetAfterInfra();
+    },
+    async onObjectChange() {
+      this.resetAfterObject();
+      if (!this.runObjectId || !this.runInfraType) return;
+      try {
+        const id = String(this.runObjectId);
+        if (this.runInfraType === 'vm') {
+          this.metricsForObject = await post(
+            `/virtual-machine/${encodeURIComponent(id)}/metrics/init?catalog_infra_type=vm`,
+            {},
+          );
+        } else if (this.runInfraType === 'okd') {
+          this.metricsForObject = await post(
+            `/okd/${encodeURIComponent(id)}/metrics/init?catalog_infra_type=okd`,
+            {},
+          );
+        } else {
+          this.metricsForObject = await get(`/service/${encodeURIComponent(id)}/metrics`);
+        }
+      } catch (e) {
+        this.err = e.message || String(e);
+        this.metricsForObject = [];
+      }
+    },
+    productLabel(row) {
+      if (row.product_id == null || row.product_id === undefined) return '—';
+      const p = this.products.find(x => x.id === row.product_id);
+      return p ? `${p.name} (#${row.product_id})` : `#${row.product_id}`;
+    },
+    environmentLabel(row) {
+      if (row.environment_id == null || row.environment_id === undefined) return '—';
+      const e = this.envs.find(x => x.id === row.environment_id);
+      return e ? `${e.name} (#${row.environment_id})` : `#${row.environment_id}`;
+    },
+    serviceLabel(row) {
+      // legacy: old logs could have service_id (not used anymore)
+      if (row.service_id == null || row.service_id === undefined) return '—';
+      const s = this.allServices.find(x => x.id === row.service_id);
+      return s ? `${s.code} (#${row.service_id})` : `#${row.service_id}`;
+    },
+    fmtTs(iso) {
+      if (!iso) return '—';
+      try {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return iso;
+        return d.toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
+      } catch (_) { return iso; }
+    },
+    fmtDate(d) {
+      if (!d) return '—';
+      return String(d).slice(0, 10);
+    },
+    statusClass(s) {
+      const x = (s || '').toLowerCase();
+      if (x === 'success') return 'badge-ok';
+      if (x === 'failed') return 'badge-off';
+      if (x === 'running') return 'badge-pending';
+      if (x === 'queued') return 'badge-pending';
+      return '';
+    },
+    async initPage() {
+      try {
+        const [p, envList, sOkd, sKc, okdList, vmList] = await Promise.all([
+          get('/product/'),
+          get('/environment/'),
+          get('/service/'),
+          get('/service/?infra_type=keycloak'),
+          get('/okd/'),
+          get('/virtual-machine/'),
+        ]);
+        this.products = p;
+        this.envs = envList;
+        const byId = new Map();
+        [...sOkd, ...sKc].forEach(s => byId.set(s.id, s));
+        this.allServices = [...byId.values()].sort((a, b) =>
+          (a.code || '').localeCompare(b.code || '', 'ru'));
+        this.okds = okdList || [];
+        this.vms = vmList || [];
+      } catch (e) {
+        this.err = e.message || String(e);
+      }
+      await this.load();
+    },
+    async load() {
+      this.loading = true;
+      this.err = '';
+      try {
+        this.runs = await get(`/collector/runs?limit=${encodeURIComponent(this.limit)}`);
+      } catch (e) {
+        this.err = e.message || String(e);
+        this.runs = [];
+      }
+      this.loading = false;
+    },
+    async startRun() {
+      if (!this.runFromDate || !this.runToDate) {
+        alert('Укажите период: с и по');
+        return;
+      }
+      if (!this.runProductId || !this.runEnvId || !this.runInfraType) {
+        alert('Заполните фильтры: Продукт → Контур → Тип инфраструктуры');
+        return;
+      }
+      if (!this.runObjectId && this.runMetricId) {
+        alert('Метрику можно выбрать только при выбранном объекте');
+        return;
+      }
+      const body = {
+        collector: this.runCollector,
+        from_date: this.runFromDate,
+        to_date: this.runToDate,
+        product_id: parseInt(this.runProductId, 10),
+        environment_id: parseInt(this.runEnvId, 10),
+        infra_type: this.runInfraType,
+      };
+      if (this.runObjectId) {
+        body.object_id = parseInt(this.runObjectId, 10);
+      }
+      if (this.runMetricId) {
+        body.metric_id = parseInt(this.runMetricId, 10);
+      }
+      this.running = true;
+      this.err = '';
+      try {
+        const r = await post('/collector/run', body);
+        if (r && r.status && String(r.status).toLowerCase() === 'failed') {
+          this.err = r.error || 'Ошибка запуска';
+        }
+        await this.load();
+      } catch (e) {
+        this.err = e.message || String(e);
+      }
+      this.running = false;
+    },
+
+    async startScheduledAll() {
+      if (!this.canRunScheduledAll) {
+        alert('Укажите период «С» и «По» (от 1 до 366 дней, дата «С» не позже «По»).');
+        return;
+      }
+      if (
+        !confirm(
+          'Запустить сбор всех enabled Prometheus-задач за выбранные даты?\n' +
+            'Это может занять много времени; не закрывайте вкладку.',
+        )
+      ) {
+        return;
+      }
+      this.running = true;
+      this.err = '';
+      try {
+        const r = await api('/collector/run-scheduled', {
+          method: 'POST',
+          body: JSON.stringify({
+            from_date: this.runFromDate,
+            to_date: this.runToDate,
+          }),
+          timeoutMs: 120000,
+        });
+        if (r && r.status && String(r.status).toLowerCase() === 'failed') {
+          this.err = r.error || 'Ошибка планового сбора';
+        } else if (r && String(r.status).toLowerCase() === 'queued') {
+          const n = r.runs_queued;
+          this.err = '';
+          if (typeof n === 'number' && n > 0) {
+            alert(`В очередь поставлено групп: ${n}. Статус смотрите в таблице «История».`);
+          }
+        }
+        await this.load();
+      } catch (e) {
+        this.err = e.message || String(e);
+      }
+      this.running = false;
+    },
+  };
+}
+
+/* =========================================================
+   Проверка запросов к источникам (Prometheus / Keycloak)
+   ========================================================= */
+function pageCollectorTest() {
+  return {
+    testCollector: 'prometheus',
+    /** @type {Record<string, { hint: string, example_payload: string }>} */
+    uiByCollector: {},
+    payload: '',
+    responseBody: '',
+    responseMeta: '',
+    loading: false,
+    err: '',
+    uiLoadErr: '',
+    async init() {
+      this.uiLoadErr = '';
+      try {
+        const r = await get('/collector/test-ui');
+        const list = Array.isArray(r?.items) ? r.items : [];
+        this.uiByCollector = Object.fromEntries(
+          list
+            .filter((x) => x && x.collector)
+            .map((x) => [
+              x.collector,
+              { hint: x.item?.hint ?? '', example_payload: x.item?.example_payload ?? '' },
+            ]),
+        );
+      } catch (e) {
+        this.uiLoadErr = e.message || String(e);
+        this.uiByCollector = {};
+      }
+      this.applyExampleForCollector();
+    },
+    hint() {
+      const ui = this.uiByCollector && typeof this.uiByCollector === 'object' ? this.uiByCollector : {};
+      return ui[this.testCollector]?.hint || '';
+    },
+    applyExampleForCollector() {
+      const ui = this.uiByCollector && typeof this.uiByCollector === 'object' ? this.uiByCollector : {};
+      const row = ui[this.testCollector];
+      this.payload = row?.example_payload != null ? String(row.example_payload) : '';
+    },
+    onCollectorChange() {
+      this.clearResponse();
+      this.applyExampleForCollector();
+    },
+    async runProbe() {
+      this.err = '';
+      this.responseBody = '';
+      this.responseMeta = '';
+      this.loading = true;
+      try {
+        const data = await post('/collector/test-request', {
+          collector: this.testCollector,
+          payload: this.payload,
+        });
+        const parts = [];
+        if (data.http_status != null) parts.push(`HTTP ${data.http_status}`);
+        if (data.error) parts.push(data.error);
+        this.responseMeta = parts.join(' · ') || '—';
+        this.responseBody = data.body != null ? String(data.body) : '';
+      } catch (e) {
+        this.err = e.message || String(e);
+      } finally {
+        this.loading = false;
+      }
+    },
+    clearResponse() {
+      this.responseBody = '';
+      this.responseMeta = '';
+      this.err = '';
+    },
+  };
+}
+
+/* =========================================================
+   Date helpers
+   ========================================================= */
+function daysAgo(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return d.toISOString();
+}

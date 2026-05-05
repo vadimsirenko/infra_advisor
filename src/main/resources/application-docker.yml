@@ -1,0 +1,7 @@
+# Профиль для docker-compose.dev: схема и справочники накатывает Flyway из classpath;
+# демо-объекты — из смонтированного scripts/fill_data.sql (после миграций).
+spring:
+  sql:
+    init:
+      mode: always
+      data-locations: optional:file:/app/dev-sql/fill_data.sql

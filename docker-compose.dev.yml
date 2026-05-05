@@ -1,0 +1,100 @@
+###############################################################################
+#  Локальная среда разработки
+#  - PostgreSQL 15.7 (данные в именованном томе — переживают `docker compose up --build`)
+#  - Spring Boot API (docker/app/Dockerfile — копирует JAR из ./target/)
+#  - UI: nginx (статика)
+#
+#  Перед сборкой образа app ОБЯЗАТЕЛЬНО:  mvn clean package -DskipTests
+#  Образ копирует только уже собранный *-exec.jar. Если JAR старый — в нём не будет новых миграций
+#  (например V8), Flyway остановится на 7 и в БД не появится infra_apply_csv_import.
+#
+#  Обновить только код/образы, БД оставить: см. docs/LOCAL_RUN.md §2.1
+###############################################################################
+
+networks:
+  default:
+    driver: bridge
+    name: infra_advisor_dev_network
+
+services:
+  postgres:
+    container_name: infra_advisor_postgres_dev
+    image: postgres:15.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: infra_advisor
+      POSTGRES_USER: metrics
+      POSTGRES_PASSWORD: metrics
+    ports:
+      - "5432:5432"
+    volumes:
+      # Том сохраняется между перезапусками и `up --build` — это ваша «уже есть БД».
+      - infra_advisor_pgdata_dev:/var/lib/postgresql/data
+      # Схема и справочники накатывает Spring Boot (Flyway) при старте app; здесь только данные Postgres.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metrics -d infra_advisor"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  ui:
+    container_name: infra_advisor_ui_dev
+    build:
+      context: .
+      dockerfile: docker/ui/Dockerfile
+      args:
+        STATIC_HASH: ${STATIC_HASH:-dev}
+        # Для корпоративной сети (SSL-инспекция) иногда нужно отключить strict-ssl на npm в vendor stage.
+        # По умолчанию поставлено "false", чтобы сборка образа UI не падала из-за сертификатов.
+        # Если в вашей сети всё ок — можно выставить NPM_STRICT_SSL=true.
+        NPM_STRICT_SSL: ${NPM_STRICT_SSL:-false}
+    restart: unless-stopped
+    ports:
+      - "4200:80"
+    depends_on:
+      app:
+        condition: service_healthy
+
+  app:
+    container_name: infra_advisor_app_dev
+    build:
+      context: .
+      dockerfile: ./docker/app/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.external
+        required: false
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: infra_advisor
+      POSTGRES_USER: metrics
+      POSTGRES_PASS: metrics
+      # Схема и справочники — Flyway; демо-данные — spring.sql.init из смонтированного fill_data.sql (профиль docker).
+      SPRING_PROFILES_ACTIVE: docker
+      # Логи SQL (logback-spring.xml): по умолчанию тихо (WARN). Для отладки задайте в .env DEBUG/TRACE.
+      HIBERNATE_SQL_LOG_LEVEL: ${HIBERNATE_SQL_LOG_LEVEL:-WARN}
+      HIBERNATE_BIND_LOG_LEVEL: ${HIBERNATE_BIND_LOG_LEVEL:-WARN}
+      SPRING_JDBC_LOG_LEVEL: ${SPRING_JDBC_LOG_LEVEL:-WARN}
+      SPRING_JDBC_TEMPLATE_LOG_LEVEL: ${SPRING_JDBC_TEMPLATE_LOG_LEVEL:-WARN}
+      SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL: ${SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL:-WARN}
+    volumes:
+      - ./scripts/fill_data.sql:/app/dev-sql/fill_data.sql:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # UI на старте сразу дёргает API. Этот healthcheck помогает docker compose
+      # не запускать UI до реальной готовности приложения.
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/actuator/health >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  infra_advisor_pgdata_dev:

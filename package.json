@@ -1,0 +1,21 @@
+{
+  "name": "InfraAdvisor-ui-e2e",
+  "private": true,
+  "description": "Минимальные UI E2E-тесты для статики (Playwright).",
+  "scripts": {
+    "test:ui": "playwright test",
+    "test:ui:headed": "playwright test --headed",
+    "test:ui:debug": "playwright test --debug",
+    "test:ui:report": "playwright show-report",
+    "test:ui:live": "node ui-e2e/run-live.js",
+    "fonts:build": "node tools/fonts/build-fonts.js"
+  },
+  "devDependencies": {
+    "@fontsource-variable/material-symbols-outlined": "^5.2.39",
+    "@playwright/test": "^1.53.0",
+    "alpinejs": "^3.15.0",
+    "http-server": "^14.1.1",
+    "subset-font": "^2.4.0"
+  }
+}
+

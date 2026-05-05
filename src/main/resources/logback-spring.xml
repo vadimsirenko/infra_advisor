@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!--
+      Базовая конфигурация логов.
+      Цель: понятные логи для диагностики (особенно сборщик/очередь) без "printStackTrace" в консоль.
+    -->
+
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+
+    <!-- Наш код: оставляем INFO, но можно быстро включить DEBUG локально -->
+    <logger name="com.infraadvisor" level="${APP_LOG_LEVEL:-INFO}"/>
+    <!--
+      JDBC-вставки целей сбора и конфигов метрик (collect_target, *_collect_config) пишутся здесь на INFO.
+      Отдельный логгер: даже при APP_LOG_LEVEL=WARN для всего com.infraadvisor эти строки остаются видимыми.
+    -->
+    <logger name="com.infraadvisor.service.OkdVmMetricCollectService" level="INFO"/>
+    <!-- JDBC INSERT collect_target / *_collect_config: отдельное имя, не под com.infraadvisor -->
+    <logger name="infra.jdbc.collect" level="INFO"/>
+
+    <!-- Чуть тише, чтобы не забивать консоль -->
+    <logger name="org.springframework" level="INFO"/>
+    <logger name="org.hibernate.SQL" level="${HIBERNATE_SQL_LOG_LEVEL:-WARN}"/>
+    <logger name="org.hibernate.orm.jdbc.bind" level="${HIBERNATE_BIND_LOG_LEVEL:-WARN}"/>
+    <!--
+      Hibernate пишет только запросы ORM. INSERT в collect_target / *_collect_config идут через JdbcTemplate
+      (OkdVmMetricCollectService) — их не будет в org.hibernate.SQL; нужны логгеры ниже.
+    -->
+    <logger name="org.springframework.jdbc.core" level="${SPRING_JDBC_LOG_LEVEL:-WARN}"/>
+    <logger name="org.springframework.jdbc.core.JdbcTemplate" level="${SPRING_JDBC_TEMPLATE_LOG_LEVEL:-WARN}"/>
+    <logger
+            name="org.springframework.jdbc.core.StatementCreatorUtils"
+            level="${SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL:-WARN}"/>
+</configuration>
+

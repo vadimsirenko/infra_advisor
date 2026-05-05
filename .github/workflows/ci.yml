@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Maven unit tests (быстро, без Docker)
+        run: mvn -q -B -DskipITs=true test
+
+  integration-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Maven integration tests (нужен Docker на runner)
+        run: mvn -q -B -DskipUTs=true -DskipITs=false verify
+
+  ui-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Установка зависимостей и браузера Chromium для Playwright
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: UI E2E (моки API, без Docker backend; Chromium — см. playwright.config.js + GITHUB_ACTIONS)
+        run: npm run test:ui
