@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Экспорт/импорт CSV.
  *
- * <p>Вынесено в отдельный контроллер, чтобы не раздувать InfraWebController.
+ * <p>Вынесено в отдельный контроллер (раньше логика была в монолитном {@code InfraWebController}).
  */
 @RestController
 @RequiredArgsConstructor

@@ -11,7 +11,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * DTO для InfraWebController (OKD/VM, конфиги метрик, прочие "инфраструктурные" ответы).
+ * DTO для инфраструктурных REST-эндпоинтов (OKD/VM, конфиги метрик и т.п.).
  *
  * <p>Jackson настроен на SNAKE_CASE, поэтому поля вида {@code productEnvironmentId} в JSON будут
  * автоматически превращаться в {@code product_environment_id}.
@@ -167,7 +167,7 @@ public final class InfraDtos {
     /** Частичное обновление: поля {@code null} не меняем. */
     public record MonitoredServicePatchBody(String code, String name) {}
 
-    // --- Каталог метрик и collect_config (InfraWebController) ---
+    // --- Каталог метрик и collect_config ---
 
     /** Строка каталога для API (без JPA). */
     public record MetricCatalogRow(
