@@ -571,7 +571,7 @@ flowchart TB
 - Запускает задачи сбора метрик по расписанию (cron / Kubernetes CronJob)
 
 #### REST API (Spring Boot)
-- CRUD для продуктов, контуров, **`product_environment`**, сервисов (**`/service`** = `container`), OKD, ВМ, каталога, конфигов, правил (**`DomainWebController`**, **`InfraWebController`**, **`OpsWebController`**)
+- CRUD для продуктов, контуров, **`product_environment`**, сервисов (**`/service`** = `container`), OKD, ВМ, каталога, конфигов, правил — REST-классы в пакете **`controller/`** (см. **§9.0**)
 - **`POST /analyze`** — рекомендации по формулам (**`AnalysisService`**, **`FormulaEvaluator`**)
 - **`POST /metric/load`** — загрузка одной Prometheus-метрики за интервал (**`MetricLoadService`**)
 - **`GET /swagger-ui.html`**, **`GET /v3/api-docs`** — интерактивная документация OpenAPI (**springdoc**)
@@ -1284,7 +1284,21 @@ JPA: `RecommendationRule`.
 
 ## 9. REST API — эндпоинты
 
-**Реализация:** Spring Web MVC (`DomainWebController`, `InfraWebController`, `OpsWebController`). Для многих путей включено совпадение с **завершающим `/`** (`WebConfig`). **OpenAPI 3:** `GET /swagger-ui.html`, `GET /v3/api-docs` (springdoc).
+**Реализация:** Spring Web MVC; набор классов `*WebController` в пакете **`com.infraadvisor.controller`** — см. **§9.0**. Для многих путей включено совпадение с **завершающим `/`** (`WebConfig`). **OpenAPI 3:** `GET /swagger-ui.html`, `GET /v3/api-docs` (springdoc).
+
+### 9.0 Классы контроллеров (актуальное разбиение)
+
+Логика распределена по нескольким классам при **неизменных URL**. Ориентир для разработчиков:
+
+| Зона | Классы (`…controller` package) |
+|---|---|
+| Версия API, read-only справочники | `DomainMetaWebController` |
+| Продукты, контуры, PEC | `ProductWebController`, `EnvironmentWebController`, `ProductEnvWebController` |
+| Сервисы (`container`), привязка к OKD | `ServiceWebController`, `OkdPodWebController` |
+| OKD, виртуальные машины | `OkdWebController`, `VmWebController`, `VirtualMachineMetricsWebController` |
+| Каталог метрик, конфиги сбора, точки, импорт, CSV | `MetricCatalogWebController`, `CollectConfigWebController`, `MetricPointsWebController`, `CollectTargetWebController`, `InfraImportWebController`, `CsvWebController` |
+| Операции, коллекторы, Keycloak | `OpsWebController`, `CollectorWebController`, `KeycloakWebController` |
+| Анализ, правила, пороги | `AnalyzeWebController`, `RecommendationRuleWebController`, `RuleThresholdWebController` |
 
 ### Сервис и версия
 | Метод | URL | Описание |
@@ -1336,7 +1350,7 @@ JPA: `RecommendationRule`.
 ### Сервисы мониторинга (таблица `container`, API: **service**)
 | Метод | URL | Описание |
 |---|---|---|
-| GET | `/service` | Список сервисов; фильтры query — см. `InfraWebController` |
+| GET | `/service` | Список сервисов; фильтры query — см. исходник `ServiceWebController` |
 | GET | `/service/{id}` | Получить сервис |
 | POST | `/service` | Создать |
 | PUT | `/service/{id}` | Обновить |
@@ -1476,7 +1490,7 @@ InfraAdvisor/
 ├── src/main/java/com/infraadvisor/
 │   ├── InfraAdvisorApplication.java
 │   ├── config/                          # WebConfig, OpenApiConfig, AppProperties
-│   ├── controller/                      # DomainWebController, InfraWebController, OpsWebController
+│   ├── controller/                      # *WebController — см. docs/SPECIFICATION.md §9.0
 │   ├── domain/                          # JPA-сущности (ProductEnvironment, OkdEntity, MetricCatalog, …)
 │   ├── repository/                    # Spring Data JPA (+ кастомные запросы)
 │   ├── service/                         # AnalysisService, MetricLoadService, KeycloakAnalyticsService, …
