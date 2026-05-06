@@ -6,12 +6,12 @@ VALUES
 (
   'VM_VCPU_COUNT',
   'VM: vCPU count',
-  'Methodology v2 / PROMETHEUS_RULES.yaml — machine_cpu_cores (кол-во vCPU). Используется для нормализации CPU и load.',
+  'Methodology v2 / PROMETHEUS_RULES.yaml — кол-во vCPU (ядер), как видит ОС. Считаем через node_cpu_seconds_total (кол-во уникальных cpu). Используется для нормализации CPU и load.',
   'count',
   'vm',
   'max',
   'prometheus',
-  $${"query":"machine_cpu_cores{instance=\"{hostname}:{node-exporter-port}\"}","response_parse":{"format":"prometheus_api_v1","result_kind":"matrix","series":{"mode":"label_match","label_match":{"instance":"{hostname}:{node-exporter-port}"}},"per_timestamp_reduce":"max"}}$$::jsonb
+  $${"query":"count by (instance) (count by (cpu, instance) (node_cpu_seconds_total{instance=\"{hostname}:{node-exporter-port}\"}))","response_parse":{"format":"prometheus_api_v1","result_kind":"matrix","series":{"mode":"label_match","label_match":{"instance":"{hostname}:{node-exporter-port}"}},"per_timestamp_reduce":"max"}}$$::jsonb
 ),
 (
   'VM_MEM_USED',

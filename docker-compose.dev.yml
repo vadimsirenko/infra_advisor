@@ -73,7 +73,7 @@ services:
       POSTGRES_DB: infra_advisor
       POSTGRES_USER: metrics
       POSTGRES_PASS: metrics
-      # Схема и справочники — Flyway; демо-данные — spring.sql.init из смонтированного fill_data.sql (профиль docker).
+      # Схема и справочники — Flyway. Демо-данные не подгружаем: инициализация через импорт.
       SPRING_PROFILES_ACTIVE: docker
       # Логи SQL (logback-spring.xml): по умолчанию тихо (WARN). Для отладки задайте в .env DEBUG/TRACE.
       HIBERNATE_SQL_LOG_LEVEL: ${HIBERNATE_SQL_LOG_LEVEL:-WARN}
@@ -81,8 +81,6 @@ services:
       SPRING_JDBC_LOG_LEVEL: ${SPRING_JDBC_LOG_LEVEL:-WARN}
       SPRING_JDBC_TEMPLATE_LOG_LEVEL: ${SPRING_JDBC_TEMPLATE_LOG_LEVEL:-WARN}
       SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL: ${SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL:-WARN}
-    volumes:
-      - ./scripts/fill_data.sql:/app/dev-sql/fill_data.sql:ro
     ports:
       - "8080:8080"
     depends_on:

@@ -60,7 +60,7 @@ FROM (
 (
   'VM: диск заметно недоиспользуется (90d пик) — на следующий цикл',
   'vm',
-  'reduce_ram',
+  'plan_disk_shrink',
   'max_w90(VM_FS_SIZE) > 0 and max_w90(VM_FS_USED) / max_w90(VM_FS_SIZE) < T_disk_low_for_down',
   'Methodology v2: уменьшение диска обычно применяют только на следующий цикл/миграцию. В текущей версии правило маркирует кандидата при низком пике заполненности.',
   95,
@@ -80,7 +80,7 @@ FROM (
 (
   'OKD namespace: квота storage сильно завышена',
   'okd',
-  'reduce_ram',
+  'plan_disk_shrink',
   'NS_QUOTA_STOR_HARD > 0 and max_w60(NS_QUOTA_STOR_USED) / max_w60(NS_QUOTA_STOR_HARD) < T_quota_storage_low',
   'Methodology v2: storage quota долго недоиспользуется (окно 60 суток).',
   82,
@@ -100,7 +100,7 @@ FROM (
 (
   'OKD: ephemeral storage заметно завышен',
   'okd_container',
-  'reduce_ram',
+  'plan_disk_shrink',
   'FS_LIMIT > 0 and max_w30(FS_USAGE) / max_w30(FS_LIMIT) < T_fs_low',
   'Methodology v2: лимит ephemeral storage долго недоиспользуется (кандидат на снижение).',
   90,

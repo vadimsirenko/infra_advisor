@@ -5,6 +5,7 @@ CREATE TABLE product_environment (
   product_id INTEGER NOT NULL REFERENCES product (id) ON DELETE CASCADE,
   environment_id INTEGER NOT NULL REFERENCES environment (id) ON DELETE CASCADE,
   keycloak_realm VARCHAR(512),
+  okd_namespace_alias VARCHAR(512),
   CONSTRAINT uq_product_environment UNIQUE (product_id, environment_id)
 );
 
