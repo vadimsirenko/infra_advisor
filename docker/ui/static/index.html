@@ -11,9 +11,9 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260506-modal">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-scheduled-modal">
   <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
-  <script defer src="/modal.js?v=dev-20260506-modal"></script>
+  <script defer src="/modal.js?v=dev-20260506-scheduled-modal"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -1286,6 +1286,11 @@
             <span x-text="err"></span>
           </div>
 
+          <div x-show="scheduledAllInfo" x-cloak class="success-bar collector-run-success" role="status">
+            <span x-text="scheduledAllInfo"></span>
+            <button type="button" class="success-bar__dismiss" title="Скрыть" @mousedown.prevent="scheduledAllInfo = ''">×</button>
+          </div>
+
           <div class="card">
             <div class="collector-tablebar-wrap">
               <div class="collector-tablebar" role="group" aria-label="Фильтры таблицы">
@@ -1456,6 +1461,38 @@
             </div>
           </div>
 
+          <!-- Подтверждение «Собрать все» (вместо системного confirm) -->
+          <div x-show="scheduledAllConfirmOpen"
+               x-cloak
+               class="app-modal-backdrop"
+               x-effect="$store.appModal.sync('collector-scheduled-all', scheduledAllConfirmOpen)"
+               role="dialog"
+               aria-modal="true"
+               aria-labelledby="collector-scheduled-all-title"
+               @keydown.escape.window="scheduledAllConfirmOpen && closeScheduledAllConfirm()">
+            <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+              <div class="app-modal-panel__head">
+                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">playlist_add_check</span>
+                <h3 id="collector-scheduled-all-title" class="app-modal-title">Собрать все задачи</h3>
+              </div>
+              <div class="app-modal-panel__body">
+                <p class="app-modal-text">
+                  Запустить сбор всех включённых Prometheus-задач за период
+                  <strong x-text="runFromDate"></strong> — <strong x-text="runToDate"></strong>?
+                </p>
+                <p class="app-modal-text">Операция может занять много времени; не закрывайте вкладку до завершения запроса.</p>
+              </div>
+              <div class="app-modal-panel__footer">
+                <button type="button" class="btn btn-secondary" :disabled="running" @mousedown.prevent="closeScheduledAllConfirm()">
+                  Отмена
+                </button>
+                <button type="button" class="btn btn-primary" :disabled="running" @mousedown.prevent="confirmScheduledAll()">
+                  Запустить
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Drawer справа: запуск / детали -->
           <div x-show="drawerOpen"
                x-cloak
@@ -1579,7 +1616,7 @@
                   <input id="collector-run-to2" type="date" class="cf-input cf-input--date" x-model="runToDate">
                 </div>
                 <div class="collector-detail-actions">
-                  <button type="button" class="btn btn-primary" :disabled="!canRunScheduledAll" @mousedown.prevent="startScheduledAll()">Собрать все</button>
+                  <button type="button" class="btn btn-primary" :disabled="!canRunScheduledAll || running" @mousedown.prevent="startScheduledAll()">Собрать все</button>
                 </div>
               </div>
 
@@ -3044,7 +3081,7 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-modal"></script>
-  <script src="/app.js?v=dev-20260506-modal"></script>
+  <script src="/api.js?v=dev-20260506-scheduled-modal"></script>
+  <script src="/app.js?v=dev-20260506-scheduled-modal"></script>
 </body>
 </html>

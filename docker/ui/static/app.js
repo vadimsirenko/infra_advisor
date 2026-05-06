@@ -3219,6 +3219,9 @@ function pageCollectors() {
     runObjectId: '',
     runMetricId: '',
     running: false,
+    /** Подтверждение «Собрать все» (плановый запуск) — своё модальное окно вместо confirm(). */
+    scheduledAllConfirmOpen: false,
+    scheduledAllInfo: '',
 
     openLaunchDrawer() {
       this.drawerTab = 'launch';
@@ -3696,21 +3699,22 @@ function pageCollectors() {
       this.running = false;
     },
 
-    async startScheduledAll() {
+    startScheduledAll() {
       if (!this.canRunScheduledAll) {
         alert('Укажите период «С» и «По» (от 1 до 366 дней, дата «С» не позже «По»).');
         return;
       }
-      if (
-        !confirm(
-          'Запустить сбор всех enabled Prometheus-задач за выбранные даты?\n' +
-            'Это может занять много времени; не закрывайте вкладку.',
-        )
-      ) {
-        return;
-      }
+      this.scheduledAllInfo = '';
+      this.scheduledAllConfirmOpen = true;
+    },
+    closeScheduledAllConfirm() {
+      this.scheduledAllConfirmOpen = false;
+    },
+    async confirmScheduledAll() {
+      this.scheduledAllConfirmOpen = false;
       this.running = true;
       this.err = '';
+      this.scheduledAllInfo = '';
       try {
         const r = await api('/collector/run-scheduled', {
           method: 'POST',
@@ -3726,7 +3730,8 @@ function pageCollectors() {
           const n = r.runs_queued;
           this.err = '';
           if (typeof n === 'number' && n > 0) {
-            alert(`В очередь поставлено групп: ${n}. Статус смотрите в таблице «История».`);
+            this.scheduledAllInfo =
+              `В очередь поставлено групп: ${n}. Статус смотрите в таблице «История».`;
           }
         }
         await this.load();

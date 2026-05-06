@@ -793,6 +793,37 @@ body {
   padding: 8px 12px; margin-bottom: 12px; color: #b91c1c; font-size: 13px;
 }
 
+.success-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: linear-gradient(180deg, #ecfdf5 0%, #d1fae5 100%);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  color: #047857;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.success-bar__dismiss {
+  flex-shrink: 0;
+  border: none;
+  background: rgba(255, 255, 255, 0.65);
+  color: #047857;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.success-bar__dismiss:hover {
+  background: #fff;
+}
+
 /* ── Template table ──────────────────────────────────────────────────── */
 .tpl-table .tpl-pre {
   font-size: 11px; font-family: monospace; background: #f8fafc;
