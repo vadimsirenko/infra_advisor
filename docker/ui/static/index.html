@@ -11,9 +11,10 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260506-scheduled-modal">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-confirm">
   <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
-  <script defer src="/modal.js?v=dev-20260506-scheduled-modal"></script>
+  <script defer src="/modal.js?v=dev-20260506-confirm"></script>
+  <script defer src="/confirm.js?v=dev-20260506-confirm"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -3077,11 +3078,42 @@
     </div><!-- /main-content -->
   </div><!-- /layout -->
 
+  <!-- Глобальное подтверждение (замена confirm()) -->
+  <div x-show="$store.appConfirm.open"
+       x-cloak
+       class="app-modal-backdrop"
+       x-effect="$store.appModal.sync('app-confirm-ui', $store.appConfirm.open)"
+       role="dialog"
+       aria-modal="true"
+       aria-labelledby="app-confirm-title"
+       @keydown.escape.window="$store.appConfirm.open && $store.appConfirm.cancel()">
+    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+      <div class="app-modal-panel__head">
+        <span class="app-modal-panel__icon material-symbols-outlined"
+              :class="{ 'app-modal-panel__icon--danger': $store.appConfirm.variant === 'danger' }"
+              aria-hidden="true"
+              x-text="$store.appConfirm.variant === 'danger' ? 'warning' : 'help'"></span>
+        <h3 id="app-confirm-title" class="app-modal-title" x-text="$store.appConfirm.title"></h3>
+      </div>
+      <div class="app-modal-panel__body">
+        <p class="app-modal-text app-modal-text--multiline" x-text="$store.appConfirm.message"></p>
+      </div>
+      <div class="app-modal-panel__footer">
+        <button type="button" class="btn btn-secondary" @mousedown.prevent="$store.appConfirm.cancel()" x-text="$store.appConfirm.cancelLabel"></button>
+        <button type="button"
+                class="btn"
+                :class="$store.appConfirm.variant === 'danger' ? 'btn-warn' : 'btn-primary'"
+                @mousedown.prevent="$store.appConfirm.confirm()"
+                x-text="$store.appConfirm.confirmLabel"></button>
+      </div>
+    </div>
+  </div>
+
   <script src="/vendor/chart.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-scheduled-modal"></script>
-  <script src="/app.js?v=dev-20260506-scheduled-modal"></script>
+  <script src="/api.js?v=dev-20260506-confirm"></script>
+  <script src="/app.js?v=dev-20260506-confirm"></script>
 </body>
 </html>

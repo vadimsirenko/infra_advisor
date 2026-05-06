@@ -1965,6 +1965,15 @@ html.app-modal-open .collector-drawer * {
   min-width: 0;
 }
 
+.app-modal-text--multiline {
+  white-space: pre-line;
+}
+
+.app-modal-panel__icon--danger {
+  color: #b45309 !important;
+  background: rgba(251, 191, 36, 0.22) !important;
+}
+
 .app-modal-panel__body {
   padding: 18px 22px 8px;
 }

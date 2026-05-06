@@ -1,5 +1,14 @@
 // API helper вынесен в `api.js`, чтобы `app.js` был проще.
 
+/**
+ * Замена нативного confirm(): модальное окно из confirm.js + index.html.
+ * Вызывать из async-обработчиков после загрузки Alpine.
+ * @param {{ title?: string, message: string, confirmLabel?: string, cancelLabel?: string, variant?: 'default'|'danger' }} opts
+ */
+function appConfirmAsk(opts) {
+  return Alpine.store('appConfirm').ask(opts);
+}
+
 /** Целое ≥ 1 из каталога метрик (поле metric_coeff); иначе 1 — без масштабирования. */
 function parseMetricCoeff(raw) {
   const n = parseInt(raw, 10);
@@ -1984,7 +1993,8 @@ function pageTemplates() {
     },
 
     async resetTpl(row) {
-      if (!confirm('Сбросить шаблон к значению по умолчанию?')) return;
+      if (!(await appConfirmAsk({ message: 'Сбросить шаблон к значению по умолчанию?', confirmLabel: 'Сбросить' })))
+        return;
       try {
         if (this.tab === 'okd') {
           const okdId = Number(this.filterTarget);
@@ -2010,7 +2020,14 @@ function pageTemplates() {
     },
 
     async deleteCfg(row) {
-      if (!confirm('Удалить конфиг? Сбор метрики будет отключён.')) return;
+      if (
+        !(await appConfirmAsk({
+          message: 'Удалить конфиг? Сбор метрики будет отключён.',
+          confirmLabel: 'Удалить',
+          variant: 'danger',
+        }))
+      )
+        return;
       try {
         await del('/collect-config/' + row.config.id);
         const svc = this.findSvcByRowKey(this.filterSvc);
@@ -2355,11 +2372,14 @@ function pageConfig() {
     },
     async deleteOkd(o) {
       if (
-        !confirm(
-          'Удалить OKD «' +
+        !(await appConfirmAsk({
+          message:
+            'Удалить OKD «' +
             (o.namespace || '') +
             '»? Будут удалены привязки сервисов к этому кластеру (okd_pod) и конфиги сбора метрик кластера; сами сервисы останутся.',
-        )
+          confirmLabel: 'Удалить',
+          variant: 'danger',
+        }))
       ) {
         return;
       }
@@ -2436,11 +2456,14 @@ function pageConfig() {
     async deleteVm(v) {
       const label = v.host_name || v.ip || 'запись';
       if (
-        !confirm(
-          'Удалить виртуальную машину «' +
+        !(await appConfirmAsk({
+          message:
+            'Удалить виртуальную машину «' +
             label +
             '»? Будут удалены конфиги сбора метрик (vm_collect_config) для этой ВМ.',
-        )
+          confirmLabel: 'Удалить',
+          variant: 'danger',
+        }))
       ) {
         return;
       }
@@ -2758,7 +2781,8 @@ function pageConfig() {
     async del(type, id) {
       const labels = { product: 'продукт', environment: 'контур',
                        service: 'сервис', catalog: 'метрику', rule: 'правило' };
-      if (!confirm('Удалить ' + labels[type] + '?')) return;
+      if (!(await appConfirmAsk({ message: 'Удалить ' + labels[type] + '?', confirmLabel: 'Удалить', variant: 'danger' })))
+        return;
       const endpoints = { product: '/product/', environment: '/environment/',
                           service: '/service/', catalog: '/metric-catalog/',
                           rule: '/recommendation-rules/' };
@@ -2990,7 +3014,8 @@ function pageConfig() {
     },
 
     async resetPecMetricTpl(pecId, metricId) {
-      if (!confirm('Сбросить шаблон к значению по умолчанию?')) return;
+      if (!(await appConfirmAsk({ message: 'Сбросить шаблон к значению по умолчанию?', confirmLabel: 'Сбросить' })))
+        return;
       const key = `${pecId}_${metricId}`;
       try {
         await patch(`/product-env-config/${pecId}/metrics/${metricId}/reset-template`, {});
