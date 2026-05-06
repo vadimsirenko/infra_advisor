@@ -2011,11 +2011,17 @@ function pageTemplates() {
       if (this.tab === 'vm') {
         const vmId = Number(this.filterTarget);
         const vm = (this.vmRows || []).find(v => Number(v.id) === vmId) || null;
+        // Для VM: если заполнен ip — используем ip (а не host_name) в подстановках.
         const host = (vm?.ip || vm?.host_name || '').trim();
         const resolve = (tpl) => {
           if (!tpl) return tpl;
           const raw = JSON.stringify(tpl, null, 2);
-          const withHost = raw.replaceAll('{hostname}', host).replaceAll('{node-exporter-port}', '9100').replaceAll('{node_exporter_port}', '9100');
+          const instance = host ? (host + ':9100') : '';
+          const withHost = raw
+            .replaceAll('{hostname}', host)
+            .replaceAll('{instance}', instance)
+            .replaceAll('{node-exporter-port}', '9100')
+            .replaceAll('{node_exporter_port}', '9100');
           return JSON.parse(withHost);
         };
         const metrics = await get(`/virtual-machine/${vmId}/metrics?catalog_infra_type=vm`);
