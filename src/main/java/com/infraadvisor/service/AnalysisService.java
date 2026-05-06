@@ -388,6 +388,7 @@ public class AnalysisService {
                                     recs,
                                     pcode,
                                     pname,
+                                    pec.environmentId(),
                                     containerResourceTypeLabel(svcInfra),
                                     svc.getName() != null && !svc.getName().isBlank() ? svc.getName() : svc.getCode(),
                                     svc.getId());
@@ -419,6 +420,7 @@ public class AnalysisService {
                                 b.recs(),
                                 pcode,
                                 pname,
+                                o.getEnvironmentId(),
                                 o.getNamespace() != null ? o.getNamespace() : "—",
                                 o.getId());
                 acc.add(new ScoredSizingRow(row, b.loadScore(), !b.recs().isEmpty()));
@@ -449,7 +451,7 @@ public class AnalysisService {
                                 : (v.getIp() != null ? v.getIp() : "VM");
                 ResourceSizingRow row =
                         ResourceSizingCalculator.virtualMachine(
-                                b.ctx(), b.recs(), pcode, pname, rname, v.getId());
+                                b.ctx(), b.recs(), pcode, pname, v.getEnvironmentId(), rname, v.getId());
                 acc.add(new ScoredSizingRow(row, b.loadScore(), !b.recs().isEmpty()));
             }
         }

@@ -749,10 +749,11 @@ function pageResourceManagement() {
 
       try {
         const body = this.buildTableRequestBody();
-        // Excel выгружаем только верхнеуровневые ресурсы:
-        // - VM (infra_type=vm)
-        // - OKD namespace (infra_type=okd)
-        // Контейнеры/прочие типы в Excel не включаем, даже если они выбраны в фильтре на экране.
+        // Excel: фильтры UI не используем.
+        // Выгружаем ВСЕ продукты и ВСЕ контуры, только верхнеуровневые ресурсы и только с рекомендациями.
+        body.product_id = null;
+        body.environment_id = null;
+        body.only_with_recommendations = true;
         body.infra_types = ['vm', 'okd'];
         const exportRows =
           (await post('/resource-management/table', body, {
@@ -762,10 +763,16 @@ function pageResourceManagement() {
 
         if (ac.signal.aborted) return;
 
+        const envById = new Map((this.envs || []).map((e) => [Number(e.id), e]));
         const data = exportRows.map((r) => ({
           'Код продукта': r.product_code ?? '',
           'Наименование продукта': r.product_name ?? '',
-          'Контур': r.environment_name ?? r.environment_code ?? r.environment_id ?? '',
+          'Контур': (() => {
+            const eid = r.environment_id == null ? null : Number(r.environment_id);
+            const e = eid == null ? null : envById.get(eid);
+            if (e) return e.name || e.code || String(eid);
+            return eid == null ? '' : String(eid);
+          })(),
           'Тип ресурса': r.resource_type ?? '',
           'Наименование ресурса': r.resource_name ?? '',
           'CPU As-Is': r.cpu_as_is,
@@ -2178,6 +2185,36 @@ function pageTemplates() {
 
     fmtJson(obj) { return obj ? JSON.stringify(obj, null, 2) : '—'; },
     envName(id)  { return this.envs.find(e => e.id === id)?.name || '—'; },
+
+    async exportTemplatesCsv() {
+      try {
+        const csv = await get('/collect-config/templates/export');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `infraadvisor-collect-templates_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        alert('Ошибка экспорта CSV: ' + e.message);
+      }
+    },
+
+    async importTemplatesCsv(file) {
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await post('/collect-config/templates/import', { csv: text });
+        const errs = (res && res.errors) ? res.errors : [];
+        const summary = `Импорт завершён. Создано: ${res.created || 0}, обновлено: ${res.updated || 0}.`;
+        alert(errs.length ? (summary + '\\nОшибки:\\n' + errs.slice(0, 20).join('\\n')) : summary);
+      } catch (e) {
+        alert('Ошибка импорта CSV: ' + e.message);
+      }
+    },
   };
 }
 

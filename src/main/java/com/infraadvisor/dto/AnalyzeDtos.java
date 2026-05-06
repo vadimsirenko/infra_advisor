@@ -83,6 +83,7 @@ public class AnalyzeDtos {
     public record ResourceSizingRow(
             String productCode,
             String productName,
+            Integer environmentId,
             String resourceType,
             String resourceName,
             Double cpuAsIs,

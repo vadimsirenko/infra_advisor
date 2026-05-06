@@ -103,6 +103,11 @@ public final class InfraDtos {
     public record BatchCreateCollectConfigBody(
             int metricId, String handlerType, JsonNode requestData, Integer intervalSec, Boolean enabled) {}
 
+    /** Импорт CSV с кастомными запросами (шаблоны сбора). */
+    public record CollectTemplateCsvImportBody(String csv) {}
+
+    public record CollectTemplateCsvImportResult(int created, int updated, List<String> errors) {}
+
     /** Как в старом разборе JSON: нет поля / {@code null} → считаем «включено». */
     public static boolean batchCreateEnabledOrDefault(Boolean enabled) {
         return enabled == null || Boolean.TRUE.equals(enabled);

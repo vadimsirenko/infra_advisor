@@ -27,6 +27,7 @@ public final class ResourceSizingCalculator {
             List<ServiceRecommendation> recs,
             String productCode,
             String productName,
+            Integer environmentId,
             String resourceTypeLabel,
             String resourceName,
             int containerId) {
@@ -53,6 +54,7 @@ public final class ResourceSizingCalculator {
         return row(
                 productCode,
                 productName,
+                environmentId,
                 resourceTypeLabel,
                 resourceName,
                 cpuAsIs,
@@ -71,6 +73,7 @@ public final class ResourceSizingCalculator {
             List<ServiceRecommendation> recs,
             String productCode,
             String productName,
+            Integer environmentId,
             String resourceName,
             int virtualMachineId) {
         double cpuAsIs = d(ctx, "VM_VCPU_COUNT");
@@ -96,6 +99,7 @@ public final class ResourceSizingCalculator {
         return row(
                 productCode,
                 productName,
+                environmentId,
                 "VM",
                 resourceName,
                 cpuAsIs,
@@ -114,6 +118,7 @@ public final class ResourceSizingCalculator {
             List<ServiceRecommendation> recs,
             String productCode,
             String productName,
+            Integer environmentId,
             String namespace,
             int okdId) {
         double cpuAsIs = d(ctx, "NS_QUOTA_CPU_HARD");
@@ -139,6 +144,7 @@ public final class ResourceSizingCalculator {
         return row(
                 productCode,
                 productName,
+                environmentId,
                 "OKD namespace",
                 namespace,
                 cpuAsIs,
@@ -155,6 +161,7 @@ public final class ResourceSizingCalculator {
     private static ResourceSizingRow row(
             String productCode,
             String productName,
+            Integer environmentId,
             String resourceType,
             String resourceName,
             double cpuAsIs,
@@ -187,6 +194,7 @@ public final class ResourceSizingCalculator {
         return new ResourceSizingRow(
                 productCode,
                 productName,
+                environmentId,
                 resourceType,
                 resourceName,
                 r3(cpuAsIs),

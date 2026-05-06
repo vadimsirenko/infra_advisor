@@ -1090,7 +1090,23 @@
       <!-- ── Templates ──────────────────────────────────────────────── -->
       <template x-if="page==='templates'">
         <div x-data="pageTemplates()" x-init="loadFilters()" class="page-container">
-          <h1 class="page-title">Параметры сбора метрик</h1>
+          <div class="config-page-head" style="margin-bottom:10px">
+            <h1 class="page-title config-page-head__title">Параметры сбора метрик</h1>
+            <div class="config-page-head__actions">
+              <input type="file" x-ref="tplCsvImportInput" accept=".csv,text/csv,text/plain" style="display:none"
+                     @change="importTemplatesCsv($event.target.files && $event.target.files[0]); $event.target.value='';">
+              <button type="button" class="btn btn-secondary"
+                      title="Скачать CSV с кастомными запросами (request_data.query) для переноса. Разделитель «;»."
+                      @mousedown.prevent="exportTemplatesCsv()">
+                Экспорт в CSV…
+              </button>
+              <button type="button" class="btn btn-secondary"
+                      title="Импорт CSV: обновит/создаст кастомные запросы (request_data.query). Разделитель «;»."
+                      @mousedown.prevent="$refs.tplCsvImportInput && $refs.tplCsvImportInput.click()">
+                Импорт из CSV…
+              </button>
+            </div>
+          </div>
 
           <div class="tabs mt-6">
             <button class="tab-btn" :class="tab==='apps' ? 'tab-btn--active' : ''"
