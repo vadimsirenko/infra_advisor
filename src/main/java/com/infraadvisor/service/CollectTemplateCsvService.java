@@ -2,7 +2,6 @@ package com.infraadvisor.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.infraadvisor.dto.InfraDtos.CollectTemplateCsvImportResult;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -10,10 +9,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Экспорт/импорт кастомных запросов (override) для переносов между БД.
+ * Экспорт/импорт кастомных шаблонов сбора метрик для переносов между БД.
  *
- * <p>CSV формируется с разделителем {@code ;}. Выгружаются только строки, где override задан (request_data != null)
- * и внутри него есть поле {@code query}. При импорте создаём/обновляем override.
+ * <p>Реализация сделана через функции Postgres:
+ * {@code ia_collect_templates_export_csv()} и {@code ia_collect_templates_import_csv(text)}.
+ *
+ * <p>Важно: переносим {@code request_data} целиком (в т.ч. {@code response_parse}), иначе при импорте
+ * потеряется часть конфигурации.
  */
 @Service
 public class CollectTemplateCsvService {

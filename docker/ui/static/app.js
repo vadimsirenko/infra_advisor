@@ -46,30 +46,7 @@ function ensureApiPrefix() {
 
 async function api(path, opts = {}) {
   const { signal: userSignal, timeoutMs: optTimeoutMs, ...fetchOpts } = opts;
-  const timeoutMs = optTimeoutMs != null ? optTimeoutMs : 30000;
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
-  let onUserAbort;
-  if (userSignal) {
-    if (userSignal.aborted) {
-      clearTimeout(t);
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    onUserAbort = () => controller.abort(new DOMException('Aborted', 'AbortError'));
-    userSignal.addEventListener('abort', onUserAbort);
-  }
-  let res;
-  try {
-    await ensureApiPrefix();
-    res = await fetch((API_PREFIX || '') + path, {
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      ...fetchOpts,
-    });
-  } finally {
-    clearTimeout(t);
-    if (userSignal && onUserAbort) userSignal.removeEventListener('abort', onUserAbort);
-  }
+  const res = await fetchApi(path, fetchOpts, { signal: userSignal, timeoutMs: optTimeoutMs, jsonContentType: true });
   if (!res.ok) {
     const txt = await res.text().catch(() => res.statusText);
     let msg = txt;
@@ -98,8 +75,7 @@ async function api(path, opts = {}) {
 
 const get  = (path) => api(path);
 const getText = async (path, opts = {}) => {
-  await ensureApiPrefix();
-  const res = await fetch((API_PREFIX || '') + path, { method: 'GET', cache: 'no-store', ...opts });
+  const res = await fetchApi(path, { method: 'GET', cache: 'no-store', ...(opts || {}) }, { jsonContentType: false });
   if (!res.ok) {
     const txt = await res.text().catch(() => res.statusText);
     const err = new Error(txt || res.statusText);
@@ -116,20 +92,11 @@ const del  = (path) => api(path, { method: 'DELETE' });
 
 /** POST multipart (без Content-Type: json — граница для FormData выставит браузер). */
 async function postFormData(path, formData, opts = {}) {
-  const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 120000;
-  const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
-  let res;
-  try {
-    await ensureApiPrefix();
-    res = await fetch((API_PREFIX || '') + path, {
-      method: 'POST',
-      body: formData,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(t);
-  }
+  const res = await fetchApi(
+    path,
+    { method: 'POST', body: formData },
+    { timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : 120000, jsonContentType: false }
+  );
   if (!res.ok) {
     const txt = await res.text().catch(() => res.statusText);
     let msg = txt;
@@ -152,6 +119,37 @@ async function postFormData(path, formData, opts = {}) {
     return JSON.parse(bodyText);
   } catch (_) {
     return null;
+  }
+}
+
+async function fetchApi(path, fetchOpts = {}, extra = {}) {
+  const { signal: userSignal, timeoutMs: optTimeoutMs, jsonContentType } = extra || {};
+  const timeoutMs = optTimeoutMs != null ? optTimeoutMs : 30000;
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  let onUserAbort;
+  if (userSignal) {
+    if (userSignal.aborted) {
+      clearTimeout(t);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    onUserAbort = () => controller.abort(new DOMException('Aborted', 'AbortError'));
+    userSignal.addEventListener('abort', onUserAbort);
+  }
+  try {
+    await ensureApiPrefix();
+    const headers = { ...(fetchOpts.headers || {}) };
+    if (jsonContentType) {
+      headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+    }
+    return await fetch((API_PREFIX || '') + path, {
+      ...fetchOpts,
+      headers,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(t);
+    if (userSignal && onUserAbort) userSignal.removeEventListener('abort', onUserAbort);
   }
 }
 
