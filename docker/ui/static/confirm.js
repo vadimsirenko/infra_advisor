@@ -38,7 +38,8 @@
         });
       },
 
-      confirm() {
+      /** Подтвердить выбор (не называем «confirm», чтобы не путать с window.confirm). */
+      accept() {
         const r = this._resolver;
         this._resolver = null;
         this.open = false;

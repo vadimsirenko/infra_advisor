@@ -11,10 +11,11 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260506-confirm">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-dialog-guard">
   <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
-  <script defer src="/modal.js?v=dev-20260506-confirm"></script>
-  <script defer src="/confirm.js?v=dev-20260506-confirm"></script>
+  <script defer src="/modal.js?v=dev-20260506-dialog-guard"></script>
+  <script defer src="/confirm.js?v=dev-20260506-dialog-guard"></script>
+  <script defer src="/notify.js?v=dev-20260506-dialog-guard"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -1255,7 +1256,7 @@
               <div class="collector-page-head__sub">Мониторинг прогонов, быстрый запуск и разбор ошибок</div>
             </div>
             <div class="collector-page-head__actions">
-              <button type="button" class="btn btn-primary" :disabled="loading || running" @mousedown.prevent="openLaunchDrawer()">
+              <button type="button" class="btn btn-primary" :disabled="loading || running" @mousedown.prevent="openLaunchModal()">
                 Запуск…
               </button>
               <button type="button" class="btn btn-warn" :disabled="loading" @mousedown.prevent="openCleanupModal()">
@@ -1462,57 +1463,124 @@
             </div>
           </div>
 
-          <!-- Подтверждение «Собрать все» (вместо системного confirm) -->
-          <div x-show="scheduledAllConfirmOpen"
+          <!-- Подтверждение «Собрать все» — через appConfirmAsk() (confirm.js), как остальные диалоги вместо window.confirm. -->
+
+          <!-- Модалка: запуск сбора -->
+          <div x-show="launchModalOpen"
                x-cloak
                class="app-modal-backdrop"
-               x-effect="$store.appModal.sync('collector-scheduled-all', scheduledAllConfirmOpen)"
+               x-effect="$store.appModal.sync('collector-launch', launchModalOpen)"
                role="dialog"
                aria-modal="true"
-               aria-labelledby="collector-scheduled-all-title"
-               @keydown.escape.window="scheduledAllConfirmOpen && closeScheduledAllConfirm()">
+               aria-labelledby="collector-launch-title"
+               @keydown.escape.window="launchModalOpen && !running && closeLaunchModal()">
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
-                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">playlist_add_check</span>
-                <h3 id="collector-scheduled-all-title" class="app-modal-title">Собрать все задачи</h3>
+                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">play_circle</span>
+                <h3 id="collector-launch-title" class="app-modal-title">Запуск сбора</h3>
               </div>
-              <div class="app-modal-panel__body">
-                <p class="app-modal-text">
-                  Запустить сбор всех включённых Prometheus-задач за период
-                  <strong x-text="runFromDate"></strong> — <strong x-text="runToDate"></strong>?
-                </p>
-                <p class="app-modal-text">Операция может занять много времени; не закрывайте вкладку до завершения запроса.</p>
+              <div class="app-modal-panel__body collector-launch-modal-body">
+                <div class="collector-drawer__section">
+                  <div class="collector-drawer__h">Период и тип</div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-type-modal">Коллектор</label>
+                    <select id="collector-run-type-modal" class="cf-select" x-model="runCollector">
+                      <option value="prometheus">prometheus</option>
+                      <option value="keycloak">keycloak</option>
+                      <option value="docker">docker</option>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-from-modal">С</label>
+                    <input id="collector-run-from-modal" type="date" class="cf-input cf-input--date" x-model="runFromDate">
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-to-modal">По</label>
+                    <input id="collector-run-to-modal" type="date" class="cf-input cf-input--date" x-model="runToDate">
+                  </div>
+                  <div class="collector-detail-actions">
+                    <button type="button" class="btn btn-primary" :disabled="!canRunScheduledAll || running" @mousedown.prevent="startScheduledAll()">Собрать все</button>
+                  </div>
+                </div>
+
+                <div class="collector-drawer__section">
+                  <div class="collector-drawer__h">Фильтры запуска</div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-product-modal">Продукт</label>
+                    <select id="collector-run-product-modal" class="cf-select" x-model="runProductId" @change="onProductChange()">
+                      <option value="">Выберите продукт</option>
+                      <template x-for="p in products" :key="p.id">
+                        <option :value="String(p.id)" x-text="p.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-env-modal">Контур</label>
+                    <select id="collector-run-env-modal" class="cf-select" x-model="runEnvId" :disabled="!envEnabled" @change="onEnvChange()">
+                      <option value="">Выберите контур</option>
+                      <template x-for="e in envs" :key="e.id">
+                        <option :value="String(e.id)" x-text="e.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-infra-modal">Тип</label>
+                    <select id="collector-run-infra-modal" class="cf-select" x-model="runInfraType" :disabled="!infraEnabled" @change="onInfraChange()">
+                      <option value="">Выберите тип</option>
+                      <option value="okd">OKD</option>
+                      <option value="vm">VM</option>
+                      <option value="okd_container">Контейнеры</option>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-object-modal">Объект</label>
+                    <select id="collector-run-object-modal" class="cf-select" x-model="runObjectId" :disabled="!objectEnabled" @change="onObjectChange()">
+                      <option value="">Все</option>
+                      <template x-for="o in objectsForRun" :key="o.id">
+                        <option :value="String(o.id)" x-text="objectLabel(o)"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="collector-run-metric-modal">Метрика</label>
+                    <select id="collector-run-metric-modal" class="cf-select"
+                            x-model="runMetricId" :disabled="!metricEnabled">
+                      <option value="">Все enabled метрики объекта</option>
+                      <template x-for="m in metricsForObject" :key="m.metric_id">
+                        <option :value="String(m.metric_id)" x-text="m.metric_name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-detail-actions">
+                    <button type="button" class="btn btn-primary" :disabled="!canStartRun" @mousedown.prevent="startRun()">Запустить</button>
+                    <button type="button" class="btn btn-secondary" :disabled="running || loading" @mousedown.prevent="resetRunFilters()">Сбросить</button>
+                  </div>
+                </div>
               </div>
               <div class="app-modal-panel__footer">
-                <button type="button" class="btn btn-secondary" :disabled="running" @mousedown.prevent="closeScheduledAllConfirm()">
-                  Отмена
-                </button>
-                <button type="button" class="btn btn-primary" :disabled="running" @mousedown.prevent="confirmScheduledAll()">
-                  Запустить
+                <button type="button" class="btn btn-secondary" :disabled="running" @mousedown.prevent="closeLaunchModal()">
+                  Закрыть
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- Drawer справа: запуск / детали -->
+          <!-- Панель справа: только детали выбранного прогона -->
           <div x-show="drawerOpen"
                x-cloak
                class="collector-drawer-overlay app-modal-backdrop app-modal-backdrop--drawer"
                x-effect="$store.appModal.sync('collector-drawer', drawerOpen)"
                @mousedown.self="closeDrawer()"></div>
-          <aside class="collector-drawer" :class="{ 'collector-drawer--open': drawerOpen }" aria-label="Панель">
+          <aside class="collector-drawer" :class="{ 'collector-drawer--open': drawerOpen }" aria-label="Детали прогона">
             <div class="collector-drawer__head">
-              <div class="collector-drawer__tabs" role="tablist" aria-label="Режим панели">
-                <button type="button" class="collector-drawer__tab" :class="{ 'collector-drawer__tab--active': drawerTab==='details' }"
-                        @mousedown.prevent="drawerTab='details'">Детали</button>
-                <button type="button" class="collector-drawer__tab" :class="{ 'collector-drawer__tab--active': drawerTab==='launch' }"
-                        @mousedown.prevent="drawerTab='launch'">Запуск</button>
+              <div class="collector-drawer__title-row">
+                <span class="app-modal-panel__icon material-symbols-outlined collector-drawer__title-icon" aria-hidden="true">info</span>
+                <span class="collector-drawer__title" x-text="selectedRun ? ('Прогон #' + selectedRun.id) : 'Детали'"></span>
               </div>
               <button type="button" class="btn btn-sm btn-secondary" @mousedown.prevent="closeDrawer()">Закрыть</button>
             </div>
 
-            <!-- Детали -->
-            <div x-show="drawerTab==='details'" class="collector-drawer__body">
+            <div class="collector-drawer__body">
               <template x-if="!selectedRun">
                 <p class="hint" style="padding:12px 16px;color:#94a3b8">
                   Выберите строку в таблице, чтобы увидеть детали прогона.
@@ -1594,86 +1662,6 @@
                   </div>
                 </div>
               </template>
-            </div>
-
-            <!-- Запуск -->
-            <div x-show="drawerTab==='launch'" class="collector-drawer__body">
-              <div class="collector-drawer__section">
-                <div class="collector-drawer__h">Период и тип</div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-type2">Коллектор</label>
-                  <select id="collector-run-type2" class="cf-select" x-model="runCollector">
-                    <option value="prometheus">prometheus</option>
-                    <option value="keycloak">keycloak</option>
-                    <option value="docker">docker</option>
-                  </select>
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-from2">С</label>
-                  <input id="collector-run-from2" type="date" class="cf-input cf-input--date" x-model="runFromDate">
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-to2">По</label>
-                  <input id="collector-run-to2" type="date" class="cf-input cf-input--date" x-model="runToDate">
-                </div>
-                <div class="collector-detail-actions">
-                  <button type="button" class="btn btn-primary" :disabled="!canRunScheduledAll || running" @mousedown.prevent="startScheduledAll()">Собрать все</button>
-                </div>
-              </div>
-
-              <div class="collector-drawer__section">
-                <div class="collector-drawer__h">Фильтры запуска</div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-product2">Продукт</label>
-                  <select id="collector-run-product2" class="cf-select" x-model="runProductId" @change="onProductChange()">
-                    <option value="">Выберите продукт</option>
-                    <template x-for="p in products" :key="p.id">
-                      <option :value="String(p.id)" x-text="p.name"></option>
-                    </template>
-                  </select>
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-env2">Контур</label>
-                  <select id="collector-run-env2" class="cf-select" x-model="runEnvId" :disabled="!envEnabled" @change="onEnvChange()">
-                    <option value="">Выберите контур</option>
-                    <template x-for="e in envs" :key="e.id">
-                      <option :value="String(e.id)" x-text="e.name"></option>
-                    </template>
-                  </select>
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-infra2">Тип</label>
-                  <select id="collector-run-infra2" class="cf-select" x-model="runInfraType" :disabled="!infraEnabled" @change="onInfraChange()">
-                    <option value="">Выберите тип</option>
-                    <option value="okd">OKD</option>
-                    <option value="vm">VM</option>
-                    <option value="okd_container">Контейнеры</option>
-                  </select>
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-object2">Объект</label>
-                  <select id="collector-run-object2" class="cf-select" x-model="runObjectId" :disabled="!objectEnabled" @change="onObjectChange()">
-                    <option value="">Все</option>
-                    <template x-for="o in objectsForRun" :key="o.id">
-                      <option :value="String(o.id)" x-text="objectLabel(o)"></option>
-                    </template>
-                  </select>
-                </div>
-                <div class="collector-drawer__row">
-                  <label class="filter-label" for="collector-run-metric2">Метрика</label>
-                  <select id="collector-run-metric2" class="cf-select"
-                          x-model="runMetricId" :disabled="!metricEnabled">
-                    <option value="">Все enabled метрики объекта</option>
-                    <template x-for="m in metricsForObject" :key="m.metric_id">
-                      <option :value="String(m.metric_id)" x-text="m.metric_name"></option>
-                    </template>
-                  </select>
-                </div>
-                <div class="collector-detail-actions">
-                  <button type="button" class="btn btn-primary" :disabled="!canStartRun" @mousedown.prevent="startRun()">Запустить</button>
-                  <button type="button" class="btn btn-secondary" :disabled="running || loading" @mousedown.prevent="resetRunFilters()">Сбросить</button>
-                </div>
-              </div>
             </div>
           </aside>
         </div>
@@ -3103,8 +3091,44 @@
         <button type="button"
                 class="btn"
                 :class="$store.appConfirm.variant === 'danger' ? 'btn-warn' : 'btn-primary'"
-                @mousedown.prevent="$store.appConfirm.confirm()"
+                @mousedown.prevent="$store.appConfirm.accept()"
                 x-text="$store.appConfirm.confirmLabel"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Тосты (короткие сообщения вместо alert) -->
+  <div class="toast-stack" aria-live="polite" aria-relevant="additions text">
+    <template x-for="t in $store.appNotify.toasts" :key="t.id">
+      <div class="toast" :class="'toast--' + (t.variant || 'info')" role="status">
+        <span class="toast__text" x-text="t.message"></span>
+        <button type="button"
+                class="toast__close"
+                aria-label="Закрыть"
+                @mousedown.prevent="$store.appNotify.dismissToast(t.id)">×</button>
+      </div>
+    </template>
+  </div>
+
+  <!-- Длинное сообщение (списки ошибок, JSON и т.п.) -->
+  <div x-show="$store.appNotify.alertOpen"
+       x-cloak
+       class="app-modal-backdrop"
+       x-effect="$store.appModal.sync('app-notify-alert', $store.appNotify.alertOpen)"
+       role="dialog"
+       aria-modal="true"
+       aria-labelledby="app-notify-alert-title"
+       @keydown.escape.window="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()">
+    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+      <div class="app-modal-panel__head">
+        <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">info</span>
+        <h3 id="app-notify-alert-title" class="app-modal-title" x-text="$store.appNotify.alertTitle"></h3>
+      </div>
+      <div class="app-modal-panel__body">
+        <pre class="app-notify-alert-body" x-text="$store.appNotify.alertMessage"></pre>
+      </div>
+      <div class="app-modal-panel__footer">
+        <button type="button" class="btn btn-primary" @mousedown.prevent="$store.appNotify.closeAlertModal()">Понятно</button>
       </div>
     </div>
   </div>
@@ -3113,7 +3137,7 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-confirm"></script>
-  <script src="/app.js?v=dev-20260506-confirm"></script>
+  <script src="/api.js?v=dev-20260506-dialog-guard"></script>
+  <script src="/app.js?v=dev-20260506-dialog-guard"></script>
 </body>
 </html>

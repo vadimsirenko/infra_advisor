@@ -9,6 +9,16 @@ function appConfirmAsk(opts) {
   return Alpine.store('appConfirm').ask(opts);
 }
 
+/** Короткое уведомление (вместо alert). */
+function appToast(message, opts) {
+  return Alpine.store('appNotify').toast(message, opts || {});
+}
+
+/** Длинный или многострочный текст в модальном окне. */
+function appNotifyAlert(title, message) {
+  Alpine.store('appNotify').openAlertModal(title, message);
+}
+
 /** Целое ≥ 1 из каталога метрик (поле metric_coeff); иначе 1 — без масштабирования. */
 function parseMetricCoeff(raw) {
   const n = parseInt(raw, 10);
@@ -328,7 +338,7 @@ function pageDashboard() {
 
     async analyze() {
       if (!this.filterProduct || !this.filterEnv) {
-        alert('Выберите продукт и контур для анализа.');
+        appToast('Выберите продукт и контур для анализа.', { variant: 'warn' });
         return;
       }
       this.loading = true; this.results = []; this.analyzed = false;
@@ -453,7 +463,7 @@ function pageDashboard() {
 
         this.results = filteredUnified;
         this.analyzed = true;
-      } catch (e) { alert('Ошибка анализа: ' + e.message); }
+      } catch (e) { appToast('Ошибка анализа: ' + e.message, { variant: 'error' }); }
       this.loading = false;
     },
 
@@ -573,7 +583,7 @@ function pageResourceManagement() {
         this.rows = await post('/resource-management/table', body) || [];
         this.loaded = true;
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        appToast('Ошибка: ' + e.message, { variant: 'error' });
       }
       this.loading = false;
     },
@@ -602,7 +612,7 @@ function pageResourceManagement() {
     /** Excel: запрос данных с сервера в модальном окне; отмена через AbortController. */
     async exportExcel() {
       if (typeof XLSX === 'undefined' || !XLSX.utils || !XLSX.writeFile) {
-        alert('Не удалось загрузить библиотеку для Excel. Проверьте доступ к сети и обновите страницу.');
+        appToast('Не удалось загрузить библиотеку для Excel. Проверьте доступ к сети и обновите страницу.', { variant: 'warn' });
         return;
       }
       if (this.exportLoading || this.loading) return;
@@ -657,7 +667,7 @@ function pageResourceManagement() {
         XLSX.writeFile(wb, fname);
       } catch (e) {
         if (this._isAbortError(e)) return;
-        alert('Ошибка: ' + (e && e.message ? e.message : String(e)));
+        appToast('Ошибка: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
       } finally {
         this.exportLoading = false;
         this.exportModalOpen = false;
@@ -895,7 +905,7 @@ function pageResourceDetail() {
         await Promise.all([this._loadMetrics(), this._loadRecommendations(), this._loadSizingRow()]);
       } catch (e) {
         console.error(e);
-        alert('Ошибка: ' + (e && e.message ? e.message : String(e)));
+        appToast('Ошибка: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
       } finally {
         this.reloading = false;
         this.$nextTick(() => this._buildCharts());
@@ -1603,7 +1613,7 @@ function pageKeycloak() {
 
     exportExcel() {
       const XLSX = window.XLSX;
-      if (!XLSX) { alert('Библиотека xlsx не загружена'); return; }
+      if (!XLSX) { appToast('Библиотека xlsx не загружена', { variant: 'warn' }); return; }
 
       const wb = XLSX.utils.book_new();
 
@@ -1978,7 +1988,7 @@ function pageTemplates() {
           await this.loadRows(String(pecId));
         } else {
           const svc = this.findSvcByRowKey(this.filterTarget);
-          if (!svc) { alert('Выберите сервис в списке'); this.saving = false; return; }
+          if (!svc) { appToast('Выберите сервис в списке', { variant: 'warn' }); this.saving = false; return; }
           const handlerFallback = { okd: 'prometheus', vm: 'prometheus', docker: 'prometheus', keycloak: 'keycloak' };
           const handler = row.metric.handler_type || handlerFallback[svc?.infra_type] || 'prometheus';
           const cfg = await post('/collect-config/upsert', {
@@ -1988,7 +1998,7 @@ function pageTemplates() {
           row.config = cfg; row.isOverride = true;
           row.effectiveTemplate = parsed; row.displayTemplate = parsed; row.editMode = false;
         }
-      } catch (e) { alert('Ошибка сохранения: ' + e.message); }
+      } catch (e) { appToast('Ошибка сохранения: ' + e.message, { variant: 'error' }); }
       this.saving = false;
     },
 
@@ -2016,7 +2026,7 @@ function pageTemplates() {
           row.displayTemplate   = this._resolveVars(row.metric.default_request_template, svc);
           row.editMode = false;
         }
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
     },
 
     async deleteCfg(row) {
@@ -2035,7 +2045,7 @@ function pageTemplates() {
         row.effectiveTemplate = row.metric.default_request_template;
         row.displayTemplate   = this._resolveVars(row.metric.default_request_template, svc);
         row.editMode = false;
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
     },
 
     // Справка по переменным для текущего сервиса
@@ -2083,7 +2093,7 @@ function pageTemplates() {
         a.remove();
         URL.revokeObjectURL(url);
       } catch (e) {
-        alert('Ошибка экспорта CSV: ' + e.message);
+        appToast('Ошибка экспорта CSV: ' + e.message, { variant: 'error' });
       }
     },
 
@@ -2096,9 +2106,16 @@ function pageTemplates() {
         const created = res && res.created != null ? res.created : 0;
         const updated = res && res.updated != null ? res.updated : 0;
         const summary = `Импорт завершён. Создано: ${created}, обновлено: ${updated}.`;
-        alert(errs.length ? (summary + '\\nОшибки:\\n' + errs.slice(0, 20).join('\\n')) : summary);
+        if (errs.length) {
+          appNotifyAlert(
+            'Импорт шаблонов CSV',
+            `${summary}\n\nОшибки:\n${errs.slice(0, 20).join('\n')}`,
+          );
+        } else {
+          appToast(summary, { variant: 'success' });
+        }
       } catch (e) {
-        alert('Ошибка импорта CSV: ' + e.message);
+        appToast('Ошибка импорта CSV: ' + e.message, { variant: 'error' });
       }
     },
   };
@@ -2942,7 +2959,7 @@ function pageConfig() {
           const idx = list.findIndex(m => m.metric_id === metricId);
           if (idx >= 0) list[idx] = { ...list[idx], enabled: newEnabled, config_id: list[idx].config_id || 1 };
         }
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
       this.togglingPecMetric = null;
     },
 
@@ -3028,7 +3045,7 @@ function pageConfig() {
           this.pecMetricTplDraft[key] = defTpl ? JSON.stringify(defTpl, null, 2) : '';
         }
         this.editingPecMetricId = null;
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
     },
 
     pecMetricIsOverride(pecId, metricId) {
@@ -3103,7 +3120,7 @@ function pageConfig() {
         if (idx >= 0) {
           ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
         }
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
       this.togglingOkdMetric = null;
     },
 
@@ -3136,7 +3153,7 @@ function pageConfig() {
         if (idx >= 0) {
           ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
         }
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
       this.togglingVmMetric = null;
     },
 
@@ -3151,7 +3168,7 @@ function pageConfig() {
         if (idx >= 0) {
           ms[idx] = { ...ms[idx], enabled: newEnabled, config_id: ms[idx].config_id || 1 };
         }
-      } catch(e) { alert('Ошибка: ' + e.message); }
+      } catch(e) { appToast('Ошибка: ' + e.message, { variant: 'error' }); }
       this.togglingMetric = null;
     },
 
@@ -3224,7 +3241,8 @@ function pageCollectors() {
     selectedRunErrors: [],
     selectedRunErrorsLoading: false,
     drawerOpen: false,
-    drawerTab: 'details', // 'details' | 'launch'
+    /** Форма «Запуск сбора» — центрированная модалка (как «Очистка»), не drawer. */
+    launchModalOpen: false,
     cleanupOpen: false,
     cleanupStartedBefore: daysAgo(0).slice(0, 10),
     cleanupStatusQueued: true,
@@ -3244,16 +3262,22 @@ function pageCollectors() {
     runObjectId: '',
     runMetricId: '',
     running: false,
-    /** Подтверждение «Собрать все» (плановый запуск) — своё модальное окно вместо confirm(). */
-    scheduledAllConfirmOpen: false,
+    /** Сообщение после успешного планового сбора (строка над таблицей). */
     scheduledAllInfo: '',
+    /**
+     * Пока открыто подтверждение, модалку «Запуск» прячем — иначе две карточки и визуально «не как очистка».
+     * При «Отмена» возвращаем форму запуска.
+     */
+    _suspendLaunchForScheduledConfirm: false,
 
-    openLaunchDrawer() {
-      this.drawerTab = 'launch';
-      this.drawerOpen = true;
+    openLaunchModal() {
+      this.closeDrawer();
+      this.launchModalOpen = true;
+    },
+    closeLaunchModal() {
+      this.launchModalOpen = false;
     },
     openDetailsDrawer() {
-      this.drawerTab = 'details';
       this.drawerOpen = true;
     },
     closeDrawer() {
@@ -3525,14 +3549,14 @@ function pageCollectors() {
       try {
         const r = await post('/collector/run', payload);
         if (r && r.status && String(r.status).toLowerCase() === 'failed') {
-          alert(r.error || 'Ошибка запуска');
+          appToast(r.error || 'Ошибка запуска', { variant: 'error' });
         } else {
-          alert('Запуск поставлен в очередь. Смотрите статус в «История».');
+          appToast('Запуск поставлен в очередь. Смотрите статус в «История».', { variant: 'success' });
         }
         await this.load();
         await this.loadStats();
       } catch (e) {
-        alert(e.message || String(e));
+        appToast(e.message || String(e), { variant: 'error' });
       }
     },
     async copySelectedRunJson() {
@@ -3541,9 +3565,9 @@ function pageCollectors() {
       const txt = JSON.stringify(payload, null, 2);
       try {
         await navigator.clipboard.writeText(txt);
-        alert('Скопировано в буфер обмена');
+        appToast('Скопировано в буфер обмена', { variant: 'success' });
       } catch (_) {
-        alert(txt);
+        appNotifyAlert('Буфер обмена недоступен — скопируйте текст вручную', txt);
       }
     },
 
@@ -3614,11 +3638,11 @@ function pageCollectors() {
     },
     async runCleanup() {
       if (!this.cleanupStartedBefore) {
-        alert('Укажите дату: удалить записи, стартовавшие раньше этой даты');
+        appToast('Укажите дату: удалить записи, стартовавшие раньше этой даты', { variant: 'warn' });
         return;
       }
       if ((this.cleanupConfirmText || '').trim() !== 'DELETE') {
-        alert('Введите DELETE для подтверждения удаления');
+        appToast('Введите DELETE для подтверждения удаления', { variant: 'warn' });
         return;
       }
       this.cleanupLoading = true;
@@ -3632,7 +3656,7 @@ function pageCollectors() {
           dry_run: false,
         });
         const deleted = r?.deleted ?? 0;
-        alert(`Удалено записей: ${deleted}`);
+        appToast(`Удалено записей: ${deleted}`, { variant: 'success' });
         this.closeCleanupModal();
         await this.load();
       } catch (e) {
@@ -3685,15 +3709,15 @@ function pageCollectors() {
     },
     async startRun() {
       if (!this.runFromDate || !this.runToDate) {
-        alert('Укажите период: с и по');
+        appToast('Укажите период: с и по', { variant: 'warn' });
         return;
       }
       if (!this.runProductId || !this.runEnvId || !this.runInfraType) {
-        alert('Заполните фильтры: Продукт → Контур → Тип инфраструктуры');
+        appToast('Заполните фильтры: Продукт → Контур → Тип инфраструктуры', { variant: 'warn' });
         return;
       }
       if (!this.runObjectId && this.runMetricId) {
-        alert('Метрику можно выбрать только при выбранном объекте');
+        appToast('Метрику можно выбрать только при выбранном объекте', { variant: 'warn' });
         return;
       }
       const body = {
@@ -3724,19 +3748,35 @@ function pageCollectors() {
       this.running = false;
     },
 
-    startScheduledAll() {
+    /** Плановый сбор всех Prometheus-задач: то же модальное подтверждение, что и везде (appConfirm), не window.confirm. */
+    async startScheduledAll() {
       if (!this.canRunScheduledAll) {
-        alert('Укажите период «С» и «По» (от 1 до 366 дней, дата «С» не позже «По»).');
+        appToast('Укажите период «С» и «По» (от 1 до 366 дней, дата «С» не позже «По»).', { variant: 'warn' });
         return;
       }
       this.scheduledAllInfo = '';
-      this.scheduledAllConfirmOpen = true;
-    },
-    closeScheduledAllConfirm() {
-      this.scheduledAllConfirmOpen = false;
-    },
-    async confirmScheduledAll() {
-      this.scheduledAllConfirmOpen = false;
+      this._suspendLaunchForScheduledConfirm = !!this.launchModalOpen;
+      if (this.launchModalOpen) {
+        this.launchModalOpen = false;
+      }
+      const from = this.runFromDate;
+      const to = this.runToDate;
+      const ok = await appConfirmAsk({
+        title: 'Собрать все задачи',
+        message:
+          `Запустить сбор всех включённых Prometheus-задач за период ${from} — ${to}?\n\n` +
+          'Операция может занять много времени; не закрывайте вкладку до завершения запроса.',
+        confirmLabel: 'Запустить',
+        cancelLabel: 'Отмена',
+      });
+      if (!ok) {
+        if (this._suspendLaunchForScheduledConfirm) {
+          this.launchModalOpen = true;
+        }
+        this._suspendLaunchForScheduledConfirm = false;
+        return;
+      }
+      this._suspendLaunchForScheduledConfirm = false;
       this.running = true;
       this.err = '';
       this.scheduledAllInfo = '';
@@ -3744,8 +3784,8 @@ function pageCollectors() {
         const r = await api('/collector/run-scheduled', {
           method: 'POST',
           body: JSON.stringify({
-            from_date: this.runFromDate,
-            to_date: this.runToDate,
+            from_date: from,
+            to_date: to,
           }),
           timeoutMs: 120000,
         });
