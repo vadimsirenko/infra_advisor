@@ -21,8 +21,6 @@ import com.infraadvisor.repository.ProductEnvironmentRepository;
 import com.infraadvisor.repository.ProductRepository;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
 import com.infraadvisor.service.CollectConfigOpsService;
-import com.infraadvisor.service.CollectTemplateCsvService;
-import com.infraadvisor.service.InfraCsvExportService;
 import com.infraadvisor.service.InfraMapping;
 import com.infraadvisor.service.InfraMutationService;
 import com.infraadvisor.service.MetricSeriesService;
@@ -88,30 +86,9 @@ public class InfraWebController {
     private final EnvironmentRepository environmentRepository;
     private final MetricSeriesService metricSeriesService;
     private final CollectConfigOpsService collectConfigOpsService;
-    private final CollectTemplateCsvService collectTemplateCsvService;
-    private final InfraCsvExportService infraCsvExportService;
     private final InfraMutationService infraMutationService;
     private final InfraCsvImportService infraCsvImportService;
     private final JdbcTemplate jdbc;
-
-    @Operation(summary = "Экспорт кастомных шаблонов сбора (request_data) в CSV для переноса")
-    @GetMapping(value = "/collect-config/templates/export", produces = "text/csv; charset=utf-8")
-    public String exportCollectTemplatesCsv() {
-        return collectTemplateCsvService.exportCsv();
-    }
-
-    @Operation(summary = "Импорт кастомных шаблонов сбора (request_data) из CSV (upsert)")
-    @PostMapping("/collect-config/templates/import")
-    public CollectTemplateCsvImportResult importCollectTemplatesCsv(@RequestBody CollectTemplateCsvImportBody body) {
-        String csv = body != null ? body.csv() : null;
-        return collectTemplateCsvService.importCsv(csv);
-    }
-
-    @Operation(summary = "Экспорт инфраструктуры (OKD и VM) в CSV для переноса/импорта")
-    @GetMapping(value = "/infra/export", produces = "text/csv; charset=utf-8")
-    public String exportInfraCsv() {
-        return infraCsvExportService.exportCsv();
-    }
 
     @Operation(summary = "Импорт OKD и VM из CSV (разделитель «;», пять колонок до Name)")
     @OpenApiDoc.Ok200

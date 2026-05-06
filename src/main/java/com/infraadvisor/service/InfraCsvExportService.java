@@ -11,14 +11,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class InfraCsvExportService {
 
-    private final JdbcTemplate jdbc;
+    private final DbFunctionsGateway db;
 
-    public InfraCsvExportService(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public InfraCsvExportService(DbFunctionsGateway db) {
+        this.db = db;
     }
 
     public String exportCsv() {
-        return jdbc.queryForObject("SELECT infra_export_csv()", String.class);
+        return db.exportInfraCsv();
     }
 }
 
