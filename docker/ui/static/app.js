@@ -97,6 +97,17 @@ async function api(path, opts = {}) {
 }
 
 const get  = (path) => api(path);
+const getText = async (path, opts = {}) => {
+  await ensureApiPrefix();
+  const res = await fetch((API_PREFIX || '') + path, { method: 'GET', cache: 'no-store', ...opts });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => res.statusText);
+    const err = new Error(txt || res.statusText);
+    err.status = res.status;
+    throw err;
+  }
+  return await res.text();
+};
 /** @param {object} [extra] — например { signal, timeoutMs } для отмены длинных запросов */
 const post = (path, body, extra = {}) => api(path, { method: 'POST', body: JSON.stringify(body), ...extra });
 const put  = (path, body) => api(path, { method: 'PUT',  body: JSON.stringify(body) });
@@ -2194,7 +2205,12 @@ function pageTemplates() {
 
     async exportTemplatesCsv() {
       try {
-        const csv = await get('/collect-config/templates/export');
+        let csv = await getText('/collect-config/templates/export');
+        if (csv == null) csv = '';
+        if (String(csv).trim() === '') {
+          // Даже если строк нет — отдаём хотя бы заголовок, чтобы файл был “самодокументируемым”.
+          csv = 'product_code;environment_code;object_type;object_name;metric_code;request_data_json\n';
+        }
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2215,7 +2231,9 @@ function pageTemplates() {
         const text = await file.text();
         const res = await post('/collect-config/templates/import', { csv: text });
         const errs = (res && res.errors) ? res.errors : [];
-        const summary = `Импорт завершён. Создано: ${res.created || 0}, обновлено: ${res.updated || 0}.`;
+        const created = res && res.created != null ? res.created : 0;
+        const updated = res && res.updated != null ? res.updated : 0;
+        const summary = `Импорт завершён. Создано: ${created}, обновлено: ${updated}.`;
         alert(errs.length ? (summary + '\\nОшибки:\\n' + errs.slice(0, 20).join('\\n')) : summary);
       } catch (e) {
         alert('Ошибка импорта CSV: ' + e.message);
@@ -2683,68 +2701,30 @@ function pageConfig() {
      * Экспорт OKD и ВМ в CSV — тот же формат, что и для POST /infra/import (разделитель «;», заголовок как у парсера).
      * Символы «;» и переносы строк в полях заменяются, иначе файл нельзя будет снова импортировать.
      */
-    downloadInfraCsvExport() {
-      const sanitize = (s) =>
-        String(s ?? '')
-          .replace(/\r\n|\r|\n/g, ' ')
-          .replace(/;/g, ',')
-          .trim();
-      const prodById = new Map((this.products || []).map((p) => [p.id, p]));
-      const envById = new Map((this.envs || []).map((e) => [e.id, e]));
-      const out = [];
-      for (const o of this.okdRows || []) {
-        const p = prodById.get(o.product_id);
-        const e = envById.get(o.environment_id);
-        const ns = sanitize(o.namespace);
-        if (!p || !e || !ns) continue;
-        out.push({
-          pc: sanitize(p.code),
-          pn: sanitize(p.name),
-          k: sanitize(e.code),
-          t: 'OKD',
-          n: ns,
-        });
+    async downloadInfraCsvExport() {
+      try {
+        let csv = await getText('/infra/export');
+        if (csv == null) csv = '';
+        if (String(csv).trim() === '') {
+          csv = '\uFEFF' + 'product_code;product_name;kontur;type;name;ip\n';
+        }
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const fname = `infra-export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+        a.href = url;
+        a.download = fname;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        console.error(e);
+        this.err = 'Экспорт CSV: ' + (e.message || String(e));
       }
-      for (const v of this.vmRows || []) {
-        const p = prodById.get(v.product_id);
-        const e = envById.get(v.environment_id);
-        const hn = sanitize(v.host_name);
-        const ip = sanitize(v.ip);
-        if (!p || !e || !hn) continue;
-        out.push({
-          pc: sanitize(p.code),
-          pn: sanitize(p.name),
-          k: sanitize(e.code),
-          t: 'VM',
-          n: hn,
-          ip,
-        });
-      }
-      out.sort((a, b) => {
-        const x = a.pc.localeCompare(b.pc, 'ru', { sensitivity: 'base' });
-        if (x) return x;
-        const y = a.k.localeCompare(b.k, 'ru', { sensitivity: 'base' });
-        if (y) return y;
-        const z = a.t.localeCompare(b.t);
-        if (z) return z;
-        return a.n.localeCompare(b.n, 'ru', { sensitivity: 'base' });
-      });
-      const header = 'product_code;product_name;kontur;type;name;ip';
-      const lines = out.map((r) => `${r.pc};${r.pn};${r.k};${r.t};${r.n};${r.ip || ''}`);
-      const csv = '\uFEFF' + header + '\n' + lines.join('\n') + '\n';
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const d = new Date();
-      const pad = (n) => String(n).padStart(2, '0');
-      const fname = `infra-export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
-      a.href = url;
-      a.download = fname;
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
     },
 
     async load() {

@@ -105,6 +105,12 @@ public class InfraWebController {
         return collectTemplateCsvService.importCsv(csv);
     }
 
+    @Operation(summary = "Экспорт инфраструктуры (OKD и VM) в CSV для переноса/импорта")
+    @GetMapping(value = "/infra/export", produces = "text/csv; charset=utf-8")
+    public String exportInfraCsv() {
+        return jdbc.queryForObject("SELECT infra_export_csv()", String.class);
+    }
+
     @Operation(summary = "Импорт OKD и VM из CSV (разделитель «;», пять колонок до Name)")
     @OpenApiDoc.Ok200
     @PostMapping(value = "/infra/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
