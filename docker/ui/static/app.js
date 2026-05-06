@@ -749,6 +749,11 @@ function pageResourceManagement() {
 
       try {
         const body = this.buildTableRequestBody();
+        // Excel выгружаем только верхнеуровневые ресурсы:
+        // - VM (infra_type=vm)
+        // - OKD namespace (infra_type=okd)
+        // Контейнеры/прочие типы в Excel не включаем, даже если они выбраны в фильтре на экране.
+        body.infra_types = ['vm', 'okd'];
         const exportRows =
           (await post('/resource-management/table', body, {
             signal: ac.signal,
@@ -760,6 +765,7 @@ function pageResourceManagement() {
         const data = exportRows.map((r) => ({
           'Код продукта': r.product_code ?? '',
           'Наименование продукта': r.product_name ?? '',
+          'Контур': r.environment_name ?? r.environment_code ?? r.environment_id ?? '',
           'Тип ресурса': r.resource_type ?? '',
           'Наименование ресурса': r.resource_name ?? '',
           'CPU As-Is': r.cpu_as_is,
