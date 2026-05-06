@@ -5,7 +5,14 @@ package com.infraadvisor.service.infracsv;
  *
  * @param lineNo номер строки в файле (1 = заголовок; первая строка данных = 2)
  */
-public record InfraCsvParsedRow(int lineNo, String productCode, String productName, String kontur, String type, String name) {
+public record InfraCsvParsedRow(
+        int lineNo,
+        String productCode,
+        String productName,
+        String kontur,
+        String type,
+        String name,
+        String ip) {
 
     public String normalizedKey() {
         return keyPart(productCode)

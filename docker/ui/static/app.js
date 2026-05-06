@@ -2703,6 +2703,7 @@ function pageConfig() {
         const p = prodById.get(v.product_id);
         const e = envById.get(v.environment_id);
         const hn = sanitize(v.host_name);
+        const ip = sanitize(v.ip);
         if (!p || !e || !hn) continue;
         out.push({
           pc: sanitize(p.code),
@@ -2710,6 +2711,7 @@ function pageConfig() {
           k: sanitize(e.code),
           t: 'VM',
           n: hn,
+          ip,
         });
       }
       out.sort((a, b) => {
@@ -2721,8 +2723,8 @@ function pageConfig() {
         if (z) return z;
         return a.n.localeCompare(b.n, 'ru', { sensitivity: 'base' });
       });
-      const header = 'product_code;product_name;kontur;type;name';
-      const lines = out.map((r) => `${r.pc};${r.pn};${r.k};${r.t};${r.n}`);
+      const header = 'product_code;product_name;kontur;type;name;ip';
+      const lines = out.map((r) => `${r.pc};${r.pn};${r.k};${r.t};${r.n};${r.ip || ''}`);
       const csv = '\uFEFF' + header + '\n' + lines.join('\n') + '\n';
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);

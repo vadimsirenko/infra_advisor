@@ -44,7 +44,9 @@ public final class InfraCsvImportPayloadBuilder {
                 }
                 pec.okdNamespace = ns;
             } else if ("vm".equals(t)) {
-                pec.addVmHost(row.name().trim());
+                String host = row.name().trim();
+                String ip = row.ip() == null ? "" : row.ip().trim();
+                pec.addVm(host, ip.isBlank() ? null : ip);
             }
         }
 
@@ -69,9 +71,14 @@ public final class InfraCsvImportPayloadBuilder {
                 e.put("okd_namespace", pa.okdNamespace);
             }
             ArrayNode vms = mapper.createArrayNode();
-            for (String host : pa.vmHosts.values()) {
+            for (VmAgg vmAgg : pa.vms.values()) {
                 ObjectNode vm = mapper.createObjectNode();
-                vm.put("host_name", host);
+                vm.put("host_name", vmAgg.hostName);
+                if (vmAgg.ip == null) {
+                    vm.putNull("ip");
+                } else {
+                    vm.put("ip", vmAgg.ip);
+                }
                 vms.add(vm);
             }
             e.set("vms", vms);
@@ -104,17 +111,27 @@ public final class InfraCsvImportPayloadBuilder {
         final String productCode;
         final String environmentCode;
         String okdNamespace;
-        /** Ключ — lower(host), значение — как в первой строке файла (для стабильного отображения). */
-        final Map<String, String> vmHosts = new LinkedHashMap<>();
+        /** Ключ — lower(host). */
+        final Map<String, VmAgg> vms = new LinkedHashMap<>();
 
         PecAgg(String productCode, String environmentCode) {
             this.productCode = productCode;
             this.environmentCode = environmentCode;
         }
 
-        void addVmHost(String host) {
+        void addVm(String host, String ip) {
             String h = host.trim();
-            vmHosts.putIfAbsent(h.toLowerCase(Locale.ROOT), h);
+            vms.putIfAbsent(h.toLowerCase(Locale.ROOT), new VmAgg(h, ip));
+        }
+    }
+
+    private static final class VmAgg {
+        final String hostName;
+        final String ip;
+
+        VmAgg(String hostName, String ip) {
+            this.hostName = hostName;
+            this.ip = ip;
         }
     }
 }
