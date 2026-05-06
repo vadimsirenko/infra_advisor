@@ -1,6 +1,6 @@
 -- Правила рекомендаций для OKD namespace (квоты ResourceQuota).
 --
--- Методология: docs/METHODOLOGY.md §7.2 и таблица правил §8 (R‑K8S‑01, R‑NS‑01, R‑NS‑02).
+-- Методология: docs/METHODOLOGY/METHODOLOGY.v2.md (§7.2 реестр namespace, §8 правила; исторические коды R‑K8S‑01 / R‑NS‑* в тексте INSERT).
 -- Смысл: это не "usage контейнеров", а доля used/hard в квоте namespace.
 
 INSERT INTO recommendation_rule (name, infra_type, result_status, formula, description, priority, enabled) VALUES

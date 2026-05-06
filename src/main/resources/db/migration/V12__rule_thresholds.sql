@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS rule_threshold (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Дефолты из методологии (METHODOLOGY.md / METHODOLOGY.v2.md).
+-- Дефолты из методологии: docs/METHODOLOGY/METHODOLOGY.v2.md.
 INSERT INTO rule_threshold (code, name, description, value, default_value)
 VALUES
   (

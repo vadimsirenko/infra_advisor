@@ -54,7 +54,7 @@
 
 Эти документы **не редактируем** (по договорённости), но держим рядом для полноты:
 
-- `METHODOLOGY.md`
+- `METHODOLOGY/METHODOLOGY.v2.md` (актуальная методология; корневой `METHODOLOGY.md` удалён)
 - `NLMK_BRAND_BOOK.md`
 
 ---
