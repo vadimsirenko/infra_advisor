@@ -11,7 +11,9 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260505-rm4">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-modal">
+  <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
+  <script defer src="/modal.js?v=dev-20260506-modal"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -419,20 +421,27 @@
           </div>
 
           <!-- Модальное окно: формирование Excel-отчёта -->
-          <div class="rm-modal-overlay"
+          <div class="app-modal-backdrop"
                x-show="exportModalOpen"
                x-cloak
+               x-effect="$store.appModal.sync('rm-export', exportModalOpen)"
                role="dialog"
                aria-modal="true"
                aria-labelledby="rm-export-modal-title"
-               @keydown.escape.window="exportModalOpen && cancelExport()">
-            <div class="rm-modal-dialog" @click.stop>
-              <h3 id="rm-export-modal-title" class="rm-modal-title">Формирование отчета</h3>
-              <p class="rm-modal-text">Подождите, данные запрашиваются с сервера…</p>
-              <div class="rm-modal-spinner-wrap">
-                <div class="spinner rm-modal-spinner" aria-hidden="true"></div>
+               @keydown.escape.window="exportModalOpen && cancelExport()"
+               @mousedown.self="cancelExport()">
+            <div class="app-modal-panel" @click.stop>
+              <div class="app-modal-panel__head">
+                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">table_view</span>
+                <h3 id="rm-export-modal-title" class="app-modal-title">Формирование отчета</h3>
               </div>
-              <div class="rm-modal-actions">
+              <div class="app-modal-panel__body">
+                <p class="app-modal-text">Подождите, данные запрашиваются с сервера…</p>
+                <div class="app-modal-spinner-wrap">
+                  <div class="spinner app-modal-spinner" aria-hidden="true"></div>
+                </div>
+              </div>
+              <div class="app-modal-panel__footer">
                 <button type="button" class="btn btn-secondary" @mousedown.prevent="cancelExport()">Отмена</button>
               </div>
             </div>
@@ -1371,60 +1380,72 @@
           </div>
 
           <!-- Модалка: очистка журнала -->
-          <div x-show="cleanupOpen" x-cloak class="rm-modal-overlay" role="dialog" aria-modal="true" aria-label="Очистка журнала">
-            <div class="rm-modal-dialog" style="max-width:520px">
-              <h3 class="rm-modal-title">Очистить журнал</h3>
-              <p class="rm-modal-text">
-                Удаляются записи, которые стартовали <strong>раньше</strong> выбранной даты. По умолчанию записи со статусом <code>running</code> не удаляются.
-              </p>
-
-              <div class="filter-group" style="margin:0 0 12px">
-                <label class="filter-label" for="collector-cleanup-date">Удалить старше даты</label>
-                <input id="collector-cleanup-date" type="date" class="cf-input cf-input--date"
-                       x-model="cleanupStartedBefore" @change="previewCleanup()">
+          <div x-show="cleanupOpen"
+               x-cloak
+               class="app-modal-backdrop"
+               x-effect="$store.appModal.sync('collector-cleanup', cleanupOpen)"
+               role="dialog"
+               aria-modal="true"
+               aria-labelledby="collector-cleanup-title"
+               @keydown.escape.window="cleanupOpen && !cleanupLoading && closeCleanupModal()">
+            <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+              <div class="app-modal-panel__head">
+                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">delete_sweep</span>
+                <h3 id="collector-cleanup-title" class="app-modal-title">Очистить журнал</h3>
               </div>
+              <div class="app-modal-panel__body">
+                <p class="app-modal-text">
+                  Удаляются записи, которые стартовали <strong>раньше</strong> выбранной даты. По умолчанию записи со статусом <code>running</code> не удаляются.
+                </p>
 
-              <div class="filter-group" style="margin:0 0 12px">
-                <div class="filter-label" style="margin-bottom:6px">Статусы</div>
-                <div style="display:flex;flex-wrap:wrap;gap:10px">
-                  <label class="rm-check">
-                    <input type="checkbox" x-model="cleanupStatusQueued" @change="previewCleanup()">
-                    queued
-                  </label>
-                  <label class="rm-check">
-                    <input type="checkbox" x-model="cleanupStatusSuccess" @change="previewCleanup()">
-                    success
-                  </label>
-                  <label class="rm-check">
-                    <input type="checkbox" x-model="cleanupStatusFailed" @change="previewCleanup()">
-                    failed
-                  </label>
-                  <label class="rm-check">
-                    <input type="checkbox" x-model="cleanupStatusRunning" :disabled="!cleanupForceDeleteRunning" @change="previewCleanup()">
-                    running
-                  </label>
+                <div class="filter-group" style="margin:0 0 12px">
+                  <label class="filter-label" for="collector-cleanup-date">Удалить старше даты</label>
+                  <input id="collector-cleanup-date" type="date" class="cf-input cf-input--date"
+                         x-model="cleanupStartedBefore" @change="previewCleanup()">
+                </div>
+
+                <div class="filter-group" style="margin:0 0 12px">
+                  <div class="filter-label" style="margin-bottom:6px">Статусы</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:10px">
+                    <label class="rm-check">
+                      <input type="checkbox" x-model="cleanupStatusQueued" @change="previewCleanup()">
+                      queued
+                    </label>
+                    <label class="rm-check">
+                      <input type="checkbox" x-model="cleanupStatusSuccess" @change="previewCleanup()">
+                      success
+                    </label>
+                    <label class="rm-check">
+                      <input type="checkbox" x-model="cleanupStatusFailed" @change="previewCleanup()">
+                      failed
+                    </label>
+                    <label class="rm-check">
+                      <input type="checkbox" x-model="cleanupStatusRunning" :disabled="!cleanupForceDeleteRunning" @change="previewCleanup()">
+                      running
+                    </label>
+                  </div>
+                </div>
+
+                <label class="rm-check" style="margin:0 0 12px;display:flex">
+                  <input type="checkbox" x-model="cleanupForceDeleteRunning" @change="cleanupStatusRunning=false; previewCleanup()">
+                  Force: разрешить удалять <code>running</code> (опасно)
+                </label>
+
+                <div class="app-modal-text" style="margin-bottom:12px">
+                  <span x-show="cleanupLoading">Считаю…</span>
+                  <span x-show="!cleanupLoading">
+                    Будет удалено записей: <strong x-text="cleanupPreviewCount == null ? '—' : cleanupPreviewCount"></strong>
+                  </span>
+                </div>
+
+                <div class="filter-group" style="margin:0 0 4px">
+                  <label class="filter-label" for="collector-cleanup-confirm">Подтверждение</label>
+                  <input id="collector-cleanup-confirm" class="cf-input" placeholder="Введите DELETE"
+                         x-model="cleanupConfirmText">
                 </div>
               </div>
 
-              <label class="rm-check" style="margin:0 0 12px">
-                <input type="checkbox" x-model="cleanupForceDeleteRunning" @change="cleanupStatusRunning=false; previewCleanup()">
-                Force: разрешить удалять <code>running</code> (опасно)
-              </label>
-
-              <div class="rm-modal-text" style="margin-bottom:12px">
-                <span x-show="cleanupLoading">Считаю…</span>
-                <span x-show="!cleanupLoading">
-                  Будет удалено записей: <strong x-text="cleanupPreviewCount == null ? '—' : cleanupPreviewCount"></strong>
-                </span>
-              </div>
-
-              <div class="filter-group" style="margin:0 0 16px">
-                <label class="filter-label" for="collector-cleanup-confirm">Подтверждение</label>
-                <input id="collector-cleanup-confirm" class="cf-input" placeholder="Введите DELETE"
-                       x-model="cleanupConfirmText">
-              </div>
-
-              <div class="rm-modal-actions">
+              <div class="app-modal-panel__footer">
                 <button type="button" class="btn btn-secondary" :disabled="cleanupLoading" @mousedown.prevent="closeCleanupModal()">
                   Отмена
                 </button>
@@ -1436,7 +1457,11 @@
           </div>
 
           <!-- Drawer справа: запуск / детали -->
-          <div x-show="drawerOpen" x-cloak class="collector-drawer-overlay" @mousedown.self="closeDrawer()"></div>
+          <div x-show="drawerOpen"
+               x-cloak
+               class="collector-drawer-overlay app-modal-backdrop app-modal-backdrop--drawer"
+               x-effect="$store.appModal.sync('collector-drawer', drawerOpen)"
+               @mousedown.self="closeDrawer()"></div>
           <aside class="collector-drawer" :class="{ 'collector-drawer--open': drawerOpen }" aria-label="Панель">
             <div class="collector-drawer__head">
               <div class="collector-drawer__tabs" role="tablist" aria-label="Режим панели">
@@ -3019,7 +3044,7 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-csv-refactor"></script>
-  <script src="/app.js?v=dev-20260506-csv-refactor"></script>
+  <script src="/api.js?v=dev-20260506-modal"></script>
+  <script src="/app.js?v=dev-20260506-modal"></script>
 </body>
 </html>
