@@ -15,7 +15,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * DTO для {@code DomainWebController}: продукты, контуры (environment), связки PEC.
+ * DTO для доменных REST-эндпоинтов: продукты, контуры (environment), связки PEC.
  *
  * <p>В проекте Jackson с именами в {@code SNAKE_CASE}, поэтому {@code productId} в JSON станет
  * {@code product_id} — как раньше у JPA-сущностей с аннотациями.
