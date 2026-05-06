@@ -32,7 +32,7 @@ maven_unit_tests:
 # Статический UI + Playwright (как в GitHub Actions job ui-e2e); образ уже содержит браузеры.
 ui_e2e:
   stage: test
-  image: mcr.microsoft.com/playwright:v1.53.0-jammy
+  image: mcr.microsoft.com/playwright:v1.59.1-jammy
   script:
     - npm ci
     - npm run test:ui

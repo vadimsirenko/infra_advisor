@@ -9,10 +9,26 @@
       /** @type {{ id: number, message: string, variant: string }[]} */
       toasts: [],
       _seq: 0,
+      /** Не копим бесконечный столбик тостов при серии ошибок. */
+      maxToasts: 5,
 
       alertOpen: false,
       alertTitle: 'Сообщение',
       alertMessage: '',
+      /** @type {Element|null} элемент для возврата фокуса после «Понятно» (как в confirm.js) */
+      _returnFocus: null,
+
+      _refocusOpener() {
+        const el = this._returnFocus;
+        this._returnFocus = null;
+        if (el && typeof el.focus === 'function' && document.body.contains(el)) {
+          try {
+            el.focus();
+          } catch (_) {
+            /* ignore */
+          }
+        }
+      },
 
       /**
        * Короткое уведомление.
@@ -29,6 +45,9 @@
           else if (variant === 'warn') durationMs = 6500;
           else durationMs = 5000;
         }
+        while (this.toasts.length >= this.maxToasts) {
+          this.toasts.shift();
+        }
         this.toasts.push({ id, message: String(message ?? ''), variant });
         if (durationMs > 0) {
           setTimeout(() => this.dismissToast(id), durationMs);
@@ -42,6 +61,7 @@
 
       /** Длинный или многострочный текст (импорт CSV, JSON в буфер и т.п.). */
       openAlertModal(title, message) {
+        this._returnFocus = document.activeElement;
         this.alertTitle = title || 'Сообщение';
         this.alertMessage = String(message ?? '');
         this.alertOpen = true;
@@ -50,6 +70,10 @@
       closeAlertModal() {
         this.alertOpen = false;
         this.alertMessage = '';
+        // После mousedown по backdrop браузер может успеть сменить фокус — возвращаем на тик позже.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => this._refocusOpener());
+        });
       },
     });
   });

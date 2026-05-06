@@ -30,7 +30,7 @@
 ### 1.1) CI: GitHub Actions и GitLab
 
 - **GitHub**: `.github/workflows/ci.yml` — unit-тесты Maven, интеграционные тесты (Docker + Testcontainers), **UI E2E** (`npm ci`, установка Chromium для Playwright, затем `npm run test:ui`; в `playwright.config.js` Chromium выбирается по `GITHUB_ACTIONS`).
-- **GitLab**: корневой `.gitlab-ci.yml` — `maven_unit_tests`, `ui_e2e`, при необходимости `maven_integration_tests` на `main`/тегах; подробности в `GITLAB_CI_CD.md`.
+- **GitLab**: корневой `.gitlab-ci.yml` — `maven_unit_tests`, `ui_e2e`, при необходимости `maven_integration_tests` на `main`/тегах; подробности в `GITLAB_CI_CD.md`. Образ Playwright в job `ui_e2e` должен соответствовать версии `@playwright/test` из `package-lock.json`. Требования к модалкам UI — `SPECIFICATION.md` **§7.8**.
 
 ## 2) Инфраструктура интеграционных тестов
 

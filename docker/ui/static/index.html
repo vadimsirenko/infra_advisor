@@ -11,11 +11,11 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260506-dialog-guard">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-a11y">
   <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
-  <script defer src="/modal.js?v=dev-20260506-dialog-guard"></script>
-  <script defer src="/confirm.js?v=dev-20260506-dialog-guard"></script>
-  <script defer src="/notify.js?v=dev-20260506-dialog-guard"></script>
+  <script defer src="/modal.js?v=dev-20260506-a11y"></script>
+  <script defer src="/confirm.js?v=dev-20260506-a11y"></script>
+  <script defer src="/notify.js?v=dev-20260506-a11y"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -1390,10 +1390,11 @@
           <div x-show="cleanupOpen"
                x-cloak
                class="app-modal-backdrop"
-               x-effect="$store.appModal.sync('collector-cleanup', cleanupOpen)"
+               x-effect="$store.appModal.sync('collector-cleanup', cleanupOpen); if (cleanupOpen) { $nextTick(() => $el.querySelector('#collector-cleanup-date')?.focus?.()); }"
                role="dialog"
                aria-modal="true"
                aria-labelledby="collector-cleanup-title"
+               @mousedown.self="cleanupOpen && !cleanupLoading && closeCleanupModal()"
                @keydown.escape.window="cleanupOpen && !cleanupLoading && closeCleanupModal()">
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
@@ -1469,10 +1470,11 @@
           <div x-show="launchModalOpen"
                x-cloak
                class="app-modal-backdrop"
-               x-effect="$store.appModal.sync('collector-launch', launchModalOpen)"
+               x-effect="$store.appModal.sync('collector-launch', launchModalOpen); if (launchModalOpen) { $nextTick(() => $el.querySelector('#collector-run-from-modal')?.focus?.()); }"
                role="dialog"
                aria-modal="true"
                aria-labelledby="collector-launch-title"
+               @mousedown.self="launchModalOpen && !running && closeLaunchModal()"
                @keydown.escape.window="launchModalOpen && !running && closeLaunchModal()">
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
@@ -3074,8 +3076,11 @@
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-confirm-title"
+       @mousedown.self="$store.appConfirm.open && $store.appConfirm.cancel()"
        @keydown.escape.window="$store.appConfirm.open && $store.appConfirm.cancel()">
-    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+    <div class="app-modal-panel app-modal-panel--wide"
+         @click.stop
+         @keydown.tab="$store.appModal.trapTab($event, $el)">
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined"
               :class="{ 'app-modal-panel__icon--danger': $store.appConfirm.variant === 'danger' }"
@@ -3114,12 +3119,15 @@
   <div x-show="$store.appNotify.alertOpen"
        x-cloak
        class="app-modal-backdrop"
-       x-effect="$store.appModal.sync('app-notify-alert', $store.appNotify.alertOpen)"
+       x-effect="$store.appModal.sync('app-notify-alert', $store.appNotify.alertOpen); if ($store.appNotify.alertOpen) { $nextTick(() => $el.querySelector('.app-modal-panel .btn-primary')?.focus?.()); }"
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-notify-alert-title"
+       @mousedown.self="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()"
        @keydown.escape.window="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()">
-    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+    <div class="app-modal-panel app-modal-panel--wide"
+         @click.stop
+         @keydown.tab="$store.appModal.trapTab($event, $el)">
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">info</span>
         <h3 id="app-notify-alert-title" class="app-modal-title" x-text="$store.appNotify.alertTitle"></h3>
@@ -3137,7 +3145,7 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-dialog-guard"></script>
-  <script src="/app.js?v=dev-20260506-dialog-guard"></script>
+  <script src="/api.js?v=dev-20260506-a11y"></script>
+  <script src="/app.js?v=dev-20260506-a11y"></script>
 </body>
 </html>
