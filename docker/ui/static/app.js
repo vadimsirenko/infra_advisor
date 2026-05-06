@@ -901,6 +901,8 @@ function pageResourceDetail() {
     products: [], envs: [],
     charts: [],
     recommendations: [],
+    /** Строка As-Is / To-Be / Delta из страницы «Управление ресурсами» (чтобы цифры совпадали 1-в-1). */
+    sizingRow: null,
     /** Полный список агрегатов метрик за период (серым, для справки). */
     allMetricStats: [],
     hasIssues: false,
@@ -994,7 +996,7 @@ function pageResourceDetail() {
           this.service = null;
         }
 
-        await Promise.all([this._loadMetrics(), this._loadRecommendations()]);
+        await Promise.all([this._loadMetrics(), this._loadRecommendations(), this._loadSizingRow()]);
       } catch (e) {
         console.error(e);
       } finally {
@@ -1012,7 +1014,7 @@ function pageResourceDetail() {
       this._instances = [];
       this.charts = [];
       try {
-        await Promise.all([this._loadMetrics(), this._loadRecommendations()]);
+        await Promise.all([this._loadMetrics(), this._loadRecommendations(), this._loadSizingRow()]);
       } catch (e) {
         console.error(e);
         alert('Ошибка: ' + (e && e.message ? e.message : String(e)));
@@ -1020,6 +1022,434 @@ function pageResourceDetail() {
         this.reloading = false;
         this.$nextTick(() => this._buildCharts());
       }
+    },
+
+    /**
+     * Берём As-Is/To-Be/Delta из API таблицы «Управление ресурсами», затем выбираем строку для текущего ресурса.
+     *
+     * Почему так:
+     * - не дублируем расчёты на фронте;
+     * - избегаем расхождений: карточка = «Управление ресурсами».
+     */
+    async _loadSizingRow() {
+      const type = Alpine.store('nav').resourceType;
+      const rid = Alpine.store('nav').resourceId;
+      if (!type || rid == null || !this.service) {
+        this.sizingRow = null;
+        return;
+      }
+      // Для продуктов/контуров без привязки к sizing-таблице — просто не показываем правый блок.
+      if (!this.service.product_id || !this.service.environment_id) {
+        this.sizingRow = null;
+        return;
+      }
+
+      const infraType = String(this.service.infra_type || '').toLowerCase();
+      const infraTypes =
+        type === 'container' ? ['okd_container']
+        : infraType === 'vm' ? ['vm']
+        : infraType === 'okd' ? ['okd']
+        : null;
+      if (!infraTypes) {
+        this.sizingRow = null;
+        return;
+      }
+
+      try {
+        const rows = (await post('/resource-management/table', {
+          from_ts: this.fromDate + 'T00:00:00',
+          to_ts:   this.toDate   + 'T23:59:59',
+          product_id: this.service.product_id,
+          environment_id: this.service.environment_id,
+          infra_types: infraTypes,
+          // На карточке показываем даже если рекомендаций нет (будет 0-дельта),
+          // а если строка не найдётся — просто скрываем блок.
+          only_with_recommendations: false,
+        })) || [];
+        const wantType = (type === 'container') ? 'container' : String(type);
+        const wantId = Number(rid);
+        this.sizingRow =
+          rows.find(r => String(r.resource_card_type || '') === wantType && Number(r.resource_card_id) === wantId)
+          || null;
+      } catch (e) {
+        console.error('resource-management/table error', e);
+        this.sizingRow = null;
+      }
+    },
+
+    firstRecByStatus(statuses) {
+      const set = new Set((statuses || []).map(s => String(s || '')));
+      const hit = (this.recommendations || []).find(r => set.has(String(r.result_status || ''))) || null;
+      // #region agent log
+      fetch('http://127.0.0.1:7577/ingest/c87e9a98-4cdf-4327-a38f-2913d9cbe651',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d398d5'},body:JSON.stringify({sessionId:'d398d5',runId:'pre-fix',hypothesisId:'H1',location:'docker/ui/static/app.js:pageResourceDetail.firstRecByStatus',message:'pick rec by status',data:{infraType:this.service?.infra_type, wanted:Array.from(set), got:hit?{methodology_code:hit.methodology_code,result_status:hit.result_status,rule_id:hit.rule_id}:null, all:(this.recommendations||[]).map(r=>({methodology_code:r.methodology_code,result_status:r.result_status,rule_id:r.rule_id}))},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+      return hit;
+    },
+
+    fmtMaybe(n, digits) {
+      if (n == null || n === '') return '—';
+      const x = Number(n);
+      if (!Number.isFinite(x)) return '—';
+      return x.toFixed(digits);
+    },
+
+    deltaTextClass(d) {
+      const n = Number(d);
+      if (!Number.isFinite(n) || Math.abs(n) < 1e-9) return '';
+      return n > 0 ? 'rm-delta--up' : 'rm-delta--down';
+    },
+
+    hasNonZeroDelta(d) {
+      const n = Number(d);
+      return Number.isFinite(n) && Math.abs(n) >= 1e-9;
+    },
+
+    diskLabel() {
+      const infra = String(this.service?.infra_type || '').toLowerCase();
+      // VM: диск целиком, как в «Управление ресурсами» (HDD).
+      if (infra === 'vm') return 'HDD';
+      // OKD namespace + контейнеры: корректнее называть «Storage».
+      if (infra === 'okd' || infra === 'okd_container') return 'Storage';
+      return 'HDD';
+    },
+
+    _escapeRegExp(s) {
+      return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    },
+
+    ctxVal(rec, key) {
+      const xs = Array.isArray(rec?.formula_context) ? rec.formula_context : [];
+      const hit = xs.find(e => e && e.key === key);
+      return hit ? hit.value : null;
+    },
+
+    ceilRatio(numer, denom) {
+      const n = Number(numer);
+      const d = Number(denom);
+      if (!Number.isFinite(n) || !Number.isFinite(d) || d <= 0) return null;
+      return Math.ceil(n / d - 1e-9);
+    },
+
+    ceilMul(a, b) {
+      const x = Number(a);
+      const y = Number(b);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return Math.ceil(x * y - 1e-9);
+    },
+
+    /**
+     * Правый блок: объяснение To‑Be (как в «Управление ресурсами»), а не условие срабатывания.
+     * Возвращает { symbolic, resultLine, paramsLine }.
+     */
+    explainToBe(rec, toBe, delta, digits, unitSuffix) {
+      if (!rec) return null;
+
+      const code = String(rec.methodology_code || '').trim();
+      const infra = String(this.service?.infra_type || '').toLowerCase();
+
+      const toBeTxt = this.fmtMaybe(toBe, digits) + (unitSuffix || '');
+      const dTxt = this.fmtMaybe(delta, digits) + (unitSuffix || '');
+
+      // Пороги/коэффициенты должны быть с кодами (а не “голыми” 0.75/0.85).
+      const T_CPU_TARGET = 'T_cpu_target_ratio';
+      const T_MEM_TARGET = 'T_mem_target_ratio';
+      const T_DISK_TARGET = 'T_disk_target_ratio';
+      const K_CPU_SAFE = 'K_cpu_safe_step';
+      const K_RAM_SAFE = 'K_ram_safe_step';
+
+      // #region agent log
+      fetch('http://127.0.0.1:7577/ingest/c87e9a98-4cdf-4327-a38f-2913d9cbe651',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d398d5'},body:JSON.stringify({sessionId:'d398d5',runId:'pre-fix',hypothesisId:'H2',location:'docker/ui/static/app.js:pageResourceDetail.explainToBe',message:'explainToBe entry',data:{infra, methodology_code:code, result_status:rec?.result_status, toBe, delta},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+
+      // ── VM CPU ───────────────────────────────────────────────────────
+      if (infra === 'vm' && (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-DOWN-01')) {
+        const peak = this.ctxVal(rec, 'VM_CPU_CORES__MAX__W30');
+        const t = 0.70; // fallback как в ResourceSizingCalculator
+        const vcpu = this.sizingRow?.cpu_as_is;
+        const raw = this.ceilRatio(peak, t);
+        const safeK = 0.75;
+        const safe = (code === 'R-VM-CPU-DOWN-01') ? this.ceilMul(vcpu, safeK) : null;
+        const sym =
+          code === 'R-VM-CPU-UP-01'
+            ? `To-Be = ceil(CPU_peak_30d / ${T_CPU_TARGET})`
+            : `To-Be = max( ceil(CPU_peak_30d / ${T_CPU_TARGET}), ceil(vCPU_current * ${K_CPU_SAFE}) )`;
+
+        let sub = '';
+        if (code === 'R-VM-CPU-UP-01') {
+          sub = `ceil(${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)} / ${T_CPU_TARGET})`;
+        } else {
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(vcpu, 4)} * ${K_CPU_SAFE}) )`;
+        }
+
+        let middle = '';
+        if (raw != null && (code === 'R-VM-CPU-UP-01' || safe != null)) {
+          middle =
+            code === 'R-VM-CPU-UP-01'
+              ? ` = ${raw}`
+              : ` = max(${raw}, ${safe})`;
+        }
+
+        const params = [
+          `CPU_peak_30d=${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)}`,
+          `vCPU_current=${this.fmtMaybe(vcpu, 4)}`,
+          `${T_CPU_TARGET}=${t.toFixed(2)}`,
+          `${K_CPU_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      // ── VM RAM ───────────────────────────────────────────────────────
+      if (infra === 'vm' && (code === 'R-VM-RAM-UP-01' || code === 'R-VM-RAM-DOWN-01')) {
+        const peak = this.ctxVal(rec, 'VM_MEM_USED__MAX__W30');
+        const t = 0.75;
+        // в sizingRow RAM уже в ГиБ, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
+        const ramCurrentMiB = this.ctxVal(rec, 'VM_MEM_TOTAL__MAX__W30');
+        const raw = this.ceilRatio(peak, t);
+        const safeK = 0.85;
+        const safe = (code === 'R-VM-RAM-DOWN-01') ? this.ceilMul(ramCurrentMiB, safeK) : null;
+        const sym =
+          code === 'R-VM-RAM-UP-01'
+            ? `To-Be = ceil(MemUsed_peak_30d / ${T_MEM_TARGET})`
+            : `To-Be = max( ceil(MemUsed_peak_30d / ${T_MEM_TARGET}), ceil(RAM_current * ${K_RAM_SAFE}) )`;
+
+        const sub =
+          code === 'R-VM-RAM-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL__MAX__W30', ramCurrentMiB)} * ${K_RAM_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-VM-RAM-UP-01' || safe != null)
+            ? (code === 'R-VM-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `MemUsed_peak_30d=${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)}`,
+          `RAM_current=${this.formatFormulaCtxValue('VM_MEM_TOTAL__MAX__W30', ramCurrentMiB)}`,
+          `${T_MEM_TARGET}=${t.toFixed(2)}`,
+          `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      // ── VM DISK ──────────────────────────────────────────────────────
+      if (infra === 'vm' && (code === 'R-VM-DISK-UP-01' || code === 'R-VM-DISK-DOWN-01')) {
+        const t = 0.70;
+        const peakW30 = this.ctxVal(rec, 'VM_FS_USED__MAX__W30');
+        const peakW90 = this.ctxVal(rec, 'VM_FS_USED__MAX__W90');
+        const numer = code === 'R-VM-DISK-DOWN-01' ? peakW90 : peakW30;
+        const raw = this.ceilRatio(numer, t);
+        const sym =
+          code === 'R-VM-DISK-UP-01'
+            ? `To-Be = ceil(max(FS_used_peak_30d, forecast_90d) / ${T_DISK_TARGET})`
+            : `To-Be = ceil(FS_used_peak_90d / ${T_DISK_TARGET})`;
+
+        const key = code === 'R-VM-DISK-DOWN-01' ? 'VM_FS_USED__MAX__W90' : 'VM_FS_USED__MAX__W30';
+        const sub = `ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET})`;
+        const middle = raw != null ? ` = ${raw}` : '';
+        const params = [
+          `FS_used_peak=${this.formatFormulaCtxValue(key, numer)}`,
+          `${T_DISK_TARGET}=${t.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      // ── OKD namespace CPU/RAM/Storage ────────────────────────────────
+      if (infra === 'okd' && (code === 'R-NS-CPU-UP-01' || code === 'R-NS-CPU-DOWN-01')) {
+        const used = this.ctxVal(rec, 'NS_QUOTA_CPU_USED__MAX__W30');
+        const t = 0.70;
+        const hard = this.sizingRow?.cpu_as_is;
+        const raw = this.ceilRatio(used, t);
+        const safeK = 0.75;
+        const safe = (code === 'R-NS-CPU-DOWN-01') ? this.ceilMul(hard, safeK) : null;
+
+        const sym =
+          code === 'R-NS-CPU-UP-01'
+            ? `To-Be = ceil(CPU_used_peak_30d / ${T_CPU_TARGET})`
+            : `To-Be = max( ceil(CPU_used_peak_30d / ${T_CPU_TARGET}), ceil(CPU_hard_current * ${K_CPU_SAFE}) )`;
+
+        const sub =
+          code === 'R-NS-CPU-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)} / ${T_CPU_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(hard, 4)} * ${K_CPU_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-NS-CPU-UP-01' || safe != null)
+            ? (code === 'R-NS-CPU-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `CPU_used_peak_30d=${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)}`,
+          `CPU_hard_current=${this.fmtMaybe(hard, 4)}`,
+          `${T_CPU_TARGET}=${t.toFixed(2)}`,
+          `${K_CPU_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      if (infra === 'okd' && (code === 'R-NS-RAM-UP-01' || code === 'R-NS-RAM-DOWN-01')) {
+        const used = this.ctxVal(rec, 'NS_QUOTA_MEM_USED__MAX__W30');
+        const t = 0.75;
+        // current quota hard memory (MiB) в formula_context может быть, но для safe-step берём As-Is из sizingRow (ГиБ) не подходит
+        // поэтому safe-step для OKD RAM в UI покажем от hard_current_mib из context (если есть), иначе пропустим safe-step.
+        const hardMiB = this.ctxVal(rec, 'NS_QUOTA_MEM_HARD__MAX__W30');
+        const raw = this.ceilRatio(used, t);
+        const safeK = 0.85;
+        const safe = (code === 'R-NS-RAM-DOWN-01') ? this.ceilMul(hardMiB, safeK) : null;
+
+        const sym =
+          code === 'R-NS-RAM-UP-01'
+            ? `To-Be = ceil(MEM_used_peak_30d / ${T_MEM_TARGET})`
+            : `To-Be = max( ceil(MEM_used_peak_30d / ${T_MEM_TARGET}), ceil(MEM_hard_current * ${K_RAM_SAFE}) )`;
+
+        const sub =
+          code === 'R-NS-RAM-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD__MAX__W30', hardMiB)} * ${K_RAM_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-NS-RAM-UP-01' || safe != null)
+            ? (code === 'R-NS-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `MEM_used_peak_30d=${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)}`,
+          `MEM_hard_current=${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD__MAX__W30', hardMiB)}`,
+          `${T_MEM_TARGET}=${t.toFixed(2)}`,
+          `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      if (infra === 'okd' && (code === 'R-NS-STOR-UP-01' || code === 'R-NS-STOR-DOWN-01')) {
+        const t = 0.70;
+        const used30 = this.ctxVal(rec, 'NS_QUOTA_STOR_USED__MAX__W30');
+        const used60 = this.ctxVal(rec, 'NS_QUOTA_STOR_USED__MAX__W60');
+        const numer = code === 'R-NS-STOR-DOWN-01' ? used60 : used30;
+        const raw = this.ceilRatio(numer, t);
+
+        const sym =
+          code === 'R-NS-STOR-UP-01'
+            ? `To-Be = ceil(Storage_used_peak_30d / ${T_DISK_TARGET})`
+            : `To-Be = ceil(Storage_used_peak_60d / ${T_DISK_TARGET})`;
+
+        const key = code === 'R-NS-STOR-DOWN-01' ? 'NS_QUOTA_STOR_USED__MAX__W60' : 'NS_QUOTA_STOR_USED__MAX__W30';
+        const sub = `ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET})`;
+        const middle = raw != null ? ` = ${raw}` : '';
+        const params = [
+          `Storage_used_peak=${this.formatFormulaCtxValue(key, numer)}`,
+          `${T_DISK_TARGET}=${t.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      // ── OKD container (service container) CPU/RAM/Storage ─────────────
+      if (infra === 'okd_container' && (code === 'R-SVC-CPU-UP-01' || code === 'R-SVC-CPU-DOWN-01')) {
+        const peak = this.ctxVal(rec, 'CPU_USAGE__MAX__W30');
+        const t = 0.70;
+        const cpuLimit = this.sizingRow?.cpu_as_is;
+        const raw = this.ceilRatio(peak, t);
+        const safeK = 0.75;
+        const safe = (code === 'R-SVC-CPU-DOWN-01') ? this.ceilMul(cpuLimit, safeK) : null;
+
+        const sym =
+          code === 'R-SVC-CPU-UP-01'
+            ? `To-Be = ceil(CPU_usage_peak_30d / ${T_CPU_TARGET})`
+            : `To-Be = max( ceil(CPU_usage_peak_30d / ${T_CPU_TARGET}), ceil(CPU_limit_current * ${K_CPU_SAFE}) )`;
+
+        const sub =
+          code === 'R-SVC-CPU-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(cpuLimit, 4)} * ${K_CPU_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-SVC-CPU-UP-01' || safe != null)
+            ? (code === 'R-SVC-CPU-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `CPU_usage_peak_30d=${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)}`,
+          `CPU_limit_current=${this.fmtMaybe(cpuLimit, 4)}`,
+          `${T_CPU_TARGET}=${t.toFixed(2)}`,
+          `${K_CPU_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      if (infra === 'okd_container' && (code === 'R-SVC-RAM-UP-01' || code === 'R-SVC-RAM-DOWN-01')) {
+        const peak = this.ctxVal(rec, 'RAM_USAGE__MAX__W30');
+        const t = 0.75;
+        const ramLimit = this.ctxVal(rec, 'RAM_LIMITS');
+        const raw = this.ceilRatio(peak, t);
+        const safeK = 0.85;
+        const safe = (code === 'R-SVC-RAM-DOWN-01') ? this.ceilMul(ramLimit, safeK) : null;
+
+        const sym =
+          code === 'R-SVC-RAM-UP-01'
+            ? `To-Be = ceil(RAM_usage_peak_30d / ${T_MEM_TARGET})`
+            : `To-Be = max( ceil(RAM_usage_peak_30d / ${T_MEM_TARGET}), ceil(RAM_limit_current * ${K_RAM_SAFE}) )`;
+
+        const sub =
+          code === 'R-SVC-RAM-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)} * ${K_RAM_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-SVC-RAM-UP-01' || safe != null)
+            ? (code === 'R-SVC-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `RAM_usage_peak_30d=${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)}`,
+          `RAM_limit_current=${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)}`,
+          `${T_MEM_TARGET}=${t.toFixed(2)}`,
+          `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      if (infra === 'okd_container' && (code === 'R-SVC-EPH-UP-01' || code === 'R-SVC-EPH-DOWN-01')) {
+        const peak = this.ctxVal(rec, 'FS_USAGE__MAX__W30');
+        const t = 0.70;
+        const fsLimit = this.ctxVal(rec, 'FS_LIMIT');
+        const raw = this.ceilRatio(peak, t);
+        const safeK = 0.75;
+        const safe = (code === 'R-SVC-EPH-DOWN-01') ? this.ceilMul(fsLimit, safeK) : null;
+
+        const sym =
+          code === 'R-SVC-EPH-UP-01'
+            ? `To-Be = ceil(Storage_usage_peak_30d / ${T_DISK_TARGET})`
+            : `To-Be = max( ceil(Storage_usage_peak_30d / ${T_DISK_TARGET}), ceil(Storage_limit_current * ${K_CPU_SAFE}) )`;
+
+        const sub =
+          code === 'R-SVC-EPH-UP-01'
+            ? `ceil(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET})`
+            : `max( ceil(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET}), ceil(${this.formatFormulaCtxValue('FS_LIMIT', fsLimit)} * ${K_CPU_SAFE}) )`;
+
+        const middle =
+          raw != null && (code === 'R-SVC-EPH-UP-01' || safe != null)
+            ? (code === 'R-SVC-EPH-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            : '';
+
+        const params = [
+          `Storage_usage_peak_30d=${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)}`,
+          `Storage_limit_current=${this.formatFormulaCtxValue('FS_LIMIT', fsLimit)}`,
+          `${T_DISK_TARGET}=${t.toFixed(2)}`,
+          `${K_CPU_SAFE}=${safeK.toFixed(2)}`,
+        ].join(', ');
+
+        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+      }
+
+      // fallback: если не знаем формулу To‑Be — показываем только итог (без “условий”)
+      return { symbolic: 'To-Be (см. Управление ресурсами)', resultLine: `To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: '' };
     },
 
     async _loadMetrics() {
@@ -2871,6 +3301,9 @@ function pageConfig() {
 function pageCollectors() {
   return {
     runs: [],
+    sortKey: 'started_at',
+    sortDir: 'desc',
+    historyStatus: '',
     products: [],
     envs: [],
     // Полный список строк из /service/ (включая product_id/environment_id).
@@ -2884,6 +3317,23 @@ function pageCollectors() {
     limit: 50,
     loading: false,
     err: '',
+    stats: null,
+    statsLoading: false,
+    selectedRun: null,
+    selectedRunErrors: [],
+    selectedRunErrorsLoading: false,
+    drawerOpen: false,
+    drawerTab: 'details', // 'details' | 'launch'
+    cleanupOpen: false,
+    cleanupStartedBefore: daysAgo(0).slice(0, 10),
+    cleanupStatusQueued: true,
+    cleanupStatusSuccess: true,
+    cleanupStatusFailed: true,
+    cleanupStatusRunning: false,
+    cleanupForceDeleteRunning: false,
+    cleanupPreviewCount: null,
+    cleanupConfirmText: '',
+    cleanupLoading: false,
     runCollector: 'prometheus',
     runFromDate: daysAgo(7).slice(0, 10),
     runToDate:   daysAgo(1).slice(0, 10),
@@ -2893,6 +3343,18 @@ function pageCollectors() {
     runObjectId: '',
     runMetricId: '',
     running: false,
+
+    openLaunchDrawer() {
+      this.drawerTab = 'launch';
+      this.drawerOpen = true;
+    },
+    openDetailsDrawer() {
+      this.drawerTab = 'details';
+      this.drawerOpen = true;
+    },
+    closeDrawer() {
+      this.drawerOpen = false;
+    },
 
     get envEnabled() { return !!this.runProductId; },
     get infraEnabled() { return !!(this.runProductId && this.runEnvId); },
@@ -2919,6 +3381,14 @@ function pageCollectors() {
       if (!Number.isFinite(t0) || !Number.isFinite(t1)) return false;
       const spanDays = Math.round((t1 - t0) / 86400000) + 1;
       return spanDays >= 1 && spanDays <= 366;
+    },
+
+    get filteredRuns() {
+      let list = Array.isArray(this.runs) ? this.runs : [];
+      if (this.historyStatus) {
+        list = list.filter(r => String(r?.status || '').toLowerCase() === String(this.historyStatus).toLowerCase());
+      }
+      return list;
     },
 
     get objectsForRun() {
@@ -3054,6 +3524,218 @@ function pageCollectors() {
       if (x === 'queued') return 'badge-pending';
       return '';
     },
+
+    fmtDurationSec(startIso, endIso) {
+      try {
+        if (!startIso || !endIso) return '—';
+        const a = Date.parse(startIso);
+        const b = Date.parse(endIso);
+        if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return '—';
+        const sec = Math.round((b - a) / 1000);
+        if (sec < 60) return sec + 'с';
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        if (m < 60) return `${m}м ${s}с`;
+        const h = Math.floor(m / 60);
+        const mm = m % 60;
+        return `${h}ч ${mm}м`;
+      } catch (_) {
+        return '—';
+      }
+    },
+
+    async loadStats() {
+      this.statsLoading = true;
+      try {
+        this.stats = await get('/collector/runs/stats');
+      } catch (e) {
+        // KPI не должны ломать всю страницу
+        this.stats = null;
+      }
+      this.statsLoading = false;
+    },
+
+    kpiCard(title, value, hint, statusKey) {
+      return { title, value, hint, statusKey };
+    },
+    get kpiCards() {
+      const s = this.stats || {};
+      const avg = typeof s.avg_duration_sec === 'number' ? s.avg_duration_sec : 0;
+      const avgText = avg > 0 ? this.fmtDurationSec('1970-01-01T00:00:00Z', new Date(avg * 1000).toISOString()) : '—';
+      return [
+        this.kpiCard('В очереди', s.queued ?? 0, 'queued', 'queued'),
+        this.kpiCard('В работе', s.running ?? 0, 'running', 'running'),
+        this.kpiCard('Успех (24ч)', s.success ?? 0, 'success (24h)', 'success'),
+        this.kpiCard('Ошибки (24ч)', s.failed ?? 0, 'failed (24h)', 'failed'),
+        this.kpiCard('Среднее время (24ч)', avgText, 'avg duration', ''),
+      ];
+    },
+    applyKpiFilter(statusKey) {
+      if (!statusKey) return;
+      this.historyStatus = statusKey;
+    },
+
+    async selectRun(row) {
+      this.selectedRun = row || null;
+      this.selectedRunErrors = [];
+      if (!row || !row.id) return;
+      this.openDetailsDrawer();
+      this.selectedRunErrorsLoading = true;
+      try {
+        this.selectedRunErrors = await get(`/collector/runs/${encodeURIComponent(row.id)}/errors`);
+      } catch (e) {
+        this.selectedRunErrors = [];
+      }
+      this.selectedRunErrorsLoading = false;
+    },
+    clearSelectedRun() {
+      this.selectedRun = null;
+      this.selectedRunErrors = [];
+      this.selectedRunErrorsLoading = false;
+    },
+    runObjectIdFromRow(row) {
+      if (!row) return null;
+      const infra = String(row.infra_type || '');
+      if (infra === 'vm') return row.virtual_machine_id ?? null;
+      if (infra === 'okd') return row.okd_id ?? null;
+      if (infra === 'okd_container') return row.container_id ?? null;
+      return null;
+    },
+    buildRepeatPayload(row) {
+      const objId = this.runObjectIdFromRow(row);
+      const p = {
+        collector: row.collector_type || 'prometheus',
+        from_date: String(row.date_slice_from || '').slice(0, 10),
+        to_date: String(row.date_slice_to || '').slice(0, 10),
+        product_id: row.product_id,
+        environment_id: row.environment_id,
+        infra_type: row.infra_type,
+      };
+      if (objId != null) p.object_id = objId;
+      if (row.metric_id != null) p.metric_id = row.metric_id;
+      return p;
+    },
+    async repeatSelectedRun() {
+      if (!this.selectedRun) return;
+      const payload = this.buildRepeatPayload(this.selectedRun);
+      try {
+        const r = await post('/collector/run', payload);
+        if (r && r.status && String(r.status).toLowerCase() === 'failed') {
+          alert(r.error || 'Ошибка запуска');
+        } else {
+          alert('Запуск поставлен в очередь. Смотрите статус в «История».');
+        }
+        await this.load();
+        await this.loadStats();
+      } catch (e) {
+        alert(e.message || String(e));
+      }
+    },
+    async copySelectedRunJson() {
+      if (!this.selectedRun) return;
+      const payload = this.buildRepeatPayload(this.selectedRun);
+      const txt = JSON.stringify(payload, null, 2);
+      try {
+        await navigator.clipboard.writeText(txt);
+        alert('Скопировано в буфер обмена');
+      } catch (_) {
+        alert(txt);
+      }
+    },
+
+    sortLabel(key) {
+      const k = String(key || '');
+      if (k === 'started_at') return 'Старт';
+      if (k === 'status') return 'Статус';
+      if (k === 'completed_at') return 'Завершён';
+      if (k === 'service_metrics_count') return 'Серв.';
+      if (k === 'app_metrics_count') return 'App';
+      return k;
+    },
+    sortIcon(key) {
+      const k = String(key || '');
+      if (k !== String(this.sortKey || '')) return '';
+      return String(this.sortDir || '').toLowerCase() === 'asc' ? '▲' : '▼';
+    },
+    async setSort(key) {
+      const k = String(key || '');
+      if (!k) return;
+      if (this.sortKey === k) {
+        this.sortDir = String(this.sortDir || '').toLowerCase() === 'asc' ? 'desc' : 'asc';
+      } else {
+        this.sortKey = k;
+        this.sortDir = 'desc';
+      }
+      await this.load();
+    },
+
+    cleanupStatuses() {
+      const list = [];
+      if (this.cleanupStatusQueued) list.push('queued');
+      if (this.cleanupStatusSuccess) list.push('success');
+      if (this.cleanupStatusFailed) list.push('failed');
+      if (this.cleanupStatusRunning) list.push('running');
+      return list;
+    },
+    openCleanupModal() {
+      this.cleanupOpen = true;
+      this.cleanupConfirmText = '';
+      this.cleanupPreviewCount = null;
+      // сразу считаем, чтобы пользователь видел эффект
+      this.previewCleanup();
+    },
+    closeCleanupModal() {
+      this.cleanupOpen = false;
+      this.cleanupConfirmText = '';
+      this.cleanupPreviewCount = null;
+      this.cleanupLoading = false;
+    },
+    async previewCleanup() {
+      if (!this.cleanupStartedBefore) return;
+      this.cleanupLoading = true;
+      this.err = '';
+      try {
+        const r = await post('/collector/runs/cleanup', {
+          started_before: this.cleanupStartedBefore,
+          statuses: this.cleanupStatuses(),
+          force_delete_running: !!this.cleanupForceDeleteRunning,
+          dry_run: true,
+        });
+        this.cleanupPreviewCount = r?.to_delete ?? null;
+      } catch (e) {
+        this.err = e.message || String(e);
+        this.cleanupPreviewCount = null;
+      }
+      this.cleanupLoading = false;
+    },
+    async runCleanup() {
+      if (!this.cleanupStartedBefore) {
+        alert('Укажите дату: удалить записи, стартовавшие раньше этой даты');
+        return;
+      }
+      if ((this.cleanupConfirmText || '').trim() !== 'DELETE') {
+        alert('Введите DELETE для подтверждения удаления');
+        return;
+      }
+      this.cleanupLoading = true;
+      this.err = '';
+      try {
+        const r = await post('/collector/runs/cleanup', {
+          started_before: this.cleanupStartedBefore,
+          statuses: this.cleanupStatuses(),
+          force_delete_running: !!this.cleanupForceDeleteRunning,
+          confirm_text: 'DELETE',
+          dry_run: false,
+        });
+        const deleted = r?.deleted ?? 0;
+        alert(`Удалено записей: ${deleted}`);
+        this.closeCleanupModal();
+        await this.load();
+      } catch (e) {
+        this.err = e.message || String(e);
+      }
+      this.cleanupLoading = false;
+    },
     async initPage() {
       try {
         const [p, envList, sOkd, sKc, okdList, vmList] = await Promise.all([
@@ -3077,13 +3759,20 @@ function pageCollectors() {
       } catch (e) {
         this.err = e.message || String(e);
       }
+      await this.loadStats();
       await this.load();
     },
     async load() {
       this.loading = true;
       this.err = '';
       try {
-        this.runs = await get(`/collector/runs?limit=${encodeURIComponent(this.limit)}`);
+        const sort = encodeURIComponent(this.sortKey || '');
+        const dir = encodeURIComponent(this.sortDir || '');
+        this.runs = await get(`/collector/runs?limit=${encodeURIComponent(this.limit)}&sort=${sort}&dir=${dir}`);
+        if (this.selectedRun) {
+          const same = (this.runs || []).find(r => r && r.id === this.selectedRun.id);
+          if (same) this.selectedRun = same;
+        }
       } catch (e) {
         this.err = e.message || String(e);
         this.runs = [];

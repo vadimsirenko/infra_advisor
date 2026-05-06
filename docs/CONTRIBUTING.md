@@ -25,7 +25,6 @@
 
 **Данные вне Flyway** (осознанно):
 
-- `scripts/fill_data.sql` — демо-объекты для локального docker compose (подключается профилем `docker` после миграций, см. `application-docker.yml`).
 - `src/test/resources/fill_data_tests.sql` — только для интеграционных тестов (после Flyway), не для продакшена.
 
 Рекомендации по стилю SQL:

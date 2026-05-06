@@ -319,23 +319,15 @@
           <section class="dash-hero dash-hero--compact">
             <div class="dash-hero__content">
               <h2 class="dash-hero__title">Управление ресурсами</h2>
-              <p class="dash-hero__lead">Сводная таблица текущих лимитов и целевых значений по методологии v2 (дельты по сработавшим правилам).</p>
             </div>
           </section>
 
           <div class="card analyze-panel card--elevated">
             <div class="card-head rm-filters-card-head">
               <div class="rm-filters-card-head__left">
-                <span class="material-symbols-outlined card-head__icon" aria-hidden="true">filter_list</span>
                 <div class="rm-filters-title-block">
                   <div class="rm-filters-title-row">
-                    <button type="button"
-                            class="rm-filters-info-btn"
-                            aria-label="Справка по фильтрам и периоду"
-                            title="Период обязателен. Таблицу на странице можно построить только при выбранных продукте и контуре. Выгрузка в Excel доступна всегда (с учётом фильтров; без продукта и контура — по всей базе). Тип ресурса — после выбора контура.">
-                      <span class="material-symbols-outlined rm-filters-info-ico" aria-hidden="true">info</span>
-                    </button>
-                    <div class="card-title card-title--inline rm-filters-heading">Фильтры</div>
+                    <div class="card-title card-title--inline rm-filters-heading">Параметры анализа</div>
                   </div>
                 </div>
               </div>
@@ -692,49 +684,154 @@
                       ✓ Нет рекомендаций за выбранный период
                     </div>
 
-                    <!-- Список рекомендаций -->
-                    <div x-show="recommendations.length > 0" class="rec-list">
-                      <template x-for="rec in recommendations" :key="rec.rule_id">
-                        <div class="rec-item">
-                          <span class="rec-icon"
-                                :style="'color:'+statusInfo(rec.result_status).color"
-                                x-text="statusInfo(rec.result_status).icon"></span>
-                          <div class="rec-body">
-                            <div class="rec-status"
-                                 :style="'color:'+statusInfo(rec.result_status).color"
-                                 x-text="statusInfo(rec.result_status).label"></div>
-                            <div x-show="rec.methodology_code" style="margin-top:2px;font-size:12px;color:#64748b">
-                              <code x-text="rec.methodology_code"></code>
-                            </div>
-                            <div x-show="rec.confidence || (rec.data_days_needed && rec.data_days)" style="margin-top:2px">
-                              <span class="badge-infra" style="font-size:11px;background:#f1f5f9;color:#334155"
-                                    x-text="'Confidence: ' + (rec.confidence || '—')"></span>
-                              <span x-show="rec.data_days_needed"
-                                    class="badge-infra"
-                                    style="font-size:11px;background:#f8fafc;color:#64748b;margin-left:6px"
-                                    x-text="(rec.data_days || 0) + ' из ' + rec.data_days_needed + ' суток'"></span>
-                            </div>
-                            <div x-show="rec.blocked_by && rec.blocked_by.length" style="margin-top:4px;font-size:12px;color:#b45309">
-                              Заблокировано gate: <span x-text="(rec.blocked_by || []).join(', ')"></span>
-                            </div>
-                            <div x-show="rec.notes" style="margin-top:4px;font-size:12px;color:#64748b" x-text="rec.notes"></div>
-                            <div class="rec-detail" x-text="rec.description"></div>
-                            <!-- Формульное правило -->
-                            <template x-if="rec.formula">
-                              <div class="rec-formula-block">
-                                <code class="rec-formula" x-text="rec.formula"></code>
-                                <span x-show="rec.formula_context && rec.formula_context.length" class="rec-ctx">
-                                  <template x-for="e in (rec.formula_context || [])" :key="e.key">
-                                    <span class="rec-ctx-item">
-                                      <code x-text="e.key"></code><span x-text="' = ' + formatFormulaCtxValue(e.key, e.value)"></span>
-                                    </span>
-                                  </template>
-                                </span>
+                    <!-- 2 колонки: слева правила, справа — описание рекомендации (как в «Управление ресурсами») -->
+                    <div x-show="recommendations.length > 0" class="rec-split">
+                      <!-- Левая колонка (2/3): сработанные правила -->
+                      <div class="rec-split__left rec-list">
+                        <template x-for="rec in recommendations" :key="rec.rule_id">
+                          <div class="rec-item">
+                            <span class="rec-icon"
+                                  :style="'color:'+statusInfo(rec.result_status).color"
+                                  x-text="statusInfo(rec.result_status).icon"></span>
+                            <div class="rec-body">
+                              <div class="rec-status"
+                                   :style="'color:'+statusInfo(rec.result_status).color"
+                                   x-text="statusInfo(rec.result_status).label"></div>
+                              <div x-show="rec.methodology_code" style="margin-top:2px;font-size:12px;color:#64748b">
+                                <code x-text="rec.methodology_code"></code>
                               </div>
-                            </template>
+                              <div x-show="rec.confidence || (rec.data_days_needed && rec.data_days)" style="margin-top:2px">
+                                <span class="badge-infra" style="font-size:11px;background:#f1f5f9;color:#334155"
+                                      x-text="'Confidence: ' + (rec.confidence || '—')"></span>
+                                <span x-show="rec.data_days_needed"
+                                      class="badge-infra"
+                                      style="font-size:11px;background:#f8fafc;color:#64748b;margin-left:6px"
+                                      x-text="(rec.data_days || 0) + ' из ' + rec.data_days_needed + ' суток'"></span>
+                              </div>
+                              <div x-show="rec.blocked_by && rec.blocked_by.length" style="margin-top:4px;font-size:12px;color:#b45309">
+                                Заблокировано gate: <span x-text="(rec.blocked_by || []).join(', ')"></span>
+                              </div>
+                              <div x-show="rec.notes" style="margin-top:4px;font-size:12px;color:#64748b" x-text="rec.notes"></div>
+                              <div class="rec-detail" x-text="rec.description"></div>
+                              <!-- Формульное правило -->
+                              <template x-if="rec.formula">
+                                <div class="rec-formula-block">
+                                  <code class="rec-formula" x-text="rec.formula"></code>
+                                  <span x-show="rec.formula_context && rec.formula_context.length" class="rec-ctx">
+                                    <template x-for="e in (rec.formula_context || [])" :key="e.key">
+                                      <span class="rec-ctx-item">
+                                        <code x-text="e.key"></code><span x-text="' = ' + formatFormulaCtxValue(e.key, e.value)"></span>
+                                      </span>
+                                    </template>
+                                  </span>
+                                </div>
+                              </template>
+                            </div>
                           </div>
-                        </div>
-                      </template>
+                        </template>
+                      </div>
+
+                      <!-- Правая колонка (1/3): мини-объяснение с цифрами -->
+                      <div class="rec-split__right">
+                        <div class="rec-side-title">Рекомендация (кратко)</div>
+
+                        <template x-if="!sizingRow">
+                          <div class="empty-state" style="padding:12px 0">
+                            Нет данных sizing за период
+                          </div>
+                        </template>
+
+                        <template x-if="sizingRow">
+                          <div class="rec-side">
+                            <div class="rec-side-block">
+                              <div class="rec-side-h">Текущий сайзинг (As-Is)</div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
+                                <span class="rec-side-k">CPU</span>
+                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.cpu_as_is, 3)"></span>
+                              </div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
+                                <span class="rec-side-k">RAM (ГиБ)</span>
+                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.ram_as_is, 2)"></span>
+                              </div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
+                                <span class="rec-side-k" x-text="diskLabel() + ' (ГиБ)'"></span>
+                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.hdd_as_is, 2)"></span>
+                              </div>
+                            </div>
+
+                            <div class="rec-side-block">
+                              <div class="rec-side-h">Предложение (Δ)</div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
+                                <span class="rec-side-k">CPU</span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.cpu_delta)" x-text="fmtMaybe(sizingRow.cpu_delta, 3)"></span>
+                              </div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
+                                <span class="rec-side-k">RAM (ГиБ)</span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.ram_delta)" x-text="fmtMaybe(sizingRow.ram_delta, 2)"></span>
+                              </div>
+                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
+                                <span class="rec-side-k" x-text="diskLabel() + ' (ГиБ)'"></span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.hdd_delta)" x-text="fmtMaybe(sizingRow.hdd_delta, 2)"></span>
+                              </div>
+                            </div>
+
+                            <div class="rec-side-block">
+                              <div class="rec-side-h">Как считали (формула + подстановка)</div>
+
+                              <!-- CPU -->
+                              <template x-if="hasNonZeroDelta(sizingRow.cpu_delta) && firstRecByStatus(['add_cpu','reduce_cpu'])">
+                                <div class="rec-mini">
+                                  <div class="rec-mini-h">CPU</div>
+                                  <div class="rec-mini-meta">
+                                    <code x-text="firstRecByStatus(['add_cpu','reduce_cpu']).methodology_code || ''"></code>
+                                  </div>
+                                  <div class="rec-mini-formula"
+                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.symbolic || '—'"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.resultLine || ''"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-show="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.paramsLine"></div>
+                                </div>
+                              </template>
+
+                              <!-- RAM -->
+                              <template x-if="hasNonZeroDelta(sizingRow.ram_delta) && firstRecByStatus(['add_ram','reduce_ram'])">
+                                <div class="rec-mini">
+                                  <div class="rec-mini-h">RAM</div>
+                                  <div class="rec-mini-meta">
+                                    <code x-text="firstRecByStatus(['add_ram','reduce_ram']).methodology_code || ''"></code>
+                                  </div>
+                                  <div class="rec-mini-formula"
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.symbolic || '—'"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.resultLine || ''"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.paramsLine"></div>
+                                </div>
+                              </template>
+
+                              <!-- HDD -->
+                              <template x-if="hasNonZeroDelta(sizingRow.hdd_delta) && firstRecByStatus(['expand_disk','plan_disk_shrink'])">
+                                <div class="rec-mini">
+                                  <div class="rec-mini-h" x-text="diskLabel()"></div>
+                                  <div class="rec-mini-meta">
+                                    <code x-text="firstRecByStatus(['expand_disk','plan_disk_shrink']).methodology_code || ''"></code>
+                                  </div>
+                                  <div class="rec-mini-formula"
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.symbolic || '—'"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.resultLine || ''"></div>
+                                  <div class="rec-mini-ctx"
+                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.paramsLine"></div>
+                                </div>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
+                      </div>
                     </div>
 
                     <!-- Все метрики (серым): max / last / avg / min за период -->
@@ -1123,153 +1220,38 @@
       <!-- ── Журнал сбора (коллекторы) ───────────────────────────────── -->
       <template x-if="page==='collectors'">
         <div x-data="pageCollectors()" x-init="initPage()" class="page-container">
-          <h1 class="page-title">Журнал запусков коллекторов</h1>
-
-          <div class="card collector-launch-card">
-            <div class="collector-launch-head">
-              <div class="collector-launch-head-text">
-                <h2 class="collector-launch-title">Запуск сбора</h2>
-                <p class="collector-launch-lead">
-                  <strong>Собрать все</strong> — по списку <em>групп</em> (как в «Проверке» / API <code>/collector/groups</code>) создаётся несколько записей в журнале со статусом «в очереди»; сам сбор делает фоновый воркер приложения. Ответ API приходит сразу.
-                  <br>
-                  <strong>Запустить сбор</strong> — точечный запуск по фильтрам ниже (тоже ставится в очередь и обрабатывается воркером). Долгие операции — в фоне.
-                </p>
-              </div>
-              <span x-show="running" x-cloak class="collector-launch-badge"
-                    title="Запрос может длиться несколько минут. Не закрывайте вкладку.">Выполняется</span>
+          <div class="collector-page-head">
+            <div class="collector-page-head__title">
+              <h1 class="page-title" style="margin:0">Журнал запусков коллекторов</h1>
+              <div class="collector-page-head__sub">Мониторинг прогонов, быстрый запуск и разбор ошибок</div>
             </div>
-
-            <div class="collector-launch-body">
-              <section class="collector-launch-section" aria-labelledby="collector-params-label">
-                <div class="collector-launch-section-head">
-                  <h3 id="collector-params-label" class="collector-launch-section-label">Параметры</h3>
-                  <div class="collector-launch-preset-row" role="group" aria-label="Быстрые пресеты периода">
-                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
-                            @mousedown.prevent="setYesterday()">
-                      Вчера
-                    </button>
-                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
-                            @mousedown.prevent="setPresetPeriod(3)">
-                      3 дня
-                    </button>
-                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
-                            @mousedown.prevent="setPresetPeriod(7)">
-                      7 дней
-                    </button>
-                    <button type="button" class="btn btn-sm btn-secondary" :disabled="running || loading"
-                            @mousedown.prevent="setPresetPeriod(14)">
-                      14 дней
-                    </button>
-                  </div>
-                </div>
-
-                <div class="collector-launch-grid collector-launch-grid--params-v2">
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-type">Коллектор</label>
-                    <select id="collector-run-type" class="cf-select" x-model="runCollector">
-                      <option value="prometheus">prometheus</option>
-                      <option value="keycloak">keycloak</option>
-                      <option value="docker">docker</option>
-                    </select>
-                  </div>
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-from">С</label>
-                    <input id="collector-run-from" type="date" class="cf-input cf-input--date" x-model="runFromDate">
-                  </div>
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-to">По</label>
-                    <input id="collector-run-to" type="date" class="cf-input cf-input--date" x-model="runToDate">
-                  </div>
-                  <div class="filter-group collector-launch-field collector-launch-field--actions">
-                    <label class="filter-label" for="collector-run-scheduled-all">Массовый сбор</label>
-                    <div class="collector-launch-actions">
-                      <button id="collector-run-scheduled-all" type="button" class="btn btn-primary collector-launch-submit"
-                              title="POST /collector/run-scheduled: все enabled Prometheus-задачи за период С/По"
-                              :disabled="!canRunScheduledAll" @mousedown.prevent="startScheduledAll()">
-                        <span x-show="!running">Собрать все</span>
-                        <span x-show="running">Выполняется…</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              <section class="collector-launch-section" aria-labelledby="collector-scope-label">
-                <div class="collector-launch-section-head">
-                  <h3 id="collector-scope-label" class="collector-launch-section-label">Фильтры запуска</h3>
-                </div>
-                <p class="collector-launch-section-desc">
-                  Зависимые фильтры: Продукт → Контур → Тип инфраструктуры → Объект → Метрика.
-                </p>
-
-                <div class="collector-launch-grid collector-launch-grid--scope">
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-product">Продукт</label>
-                    <select id="collector-run-product" class="cf-select" x-model="runProductId" @change="onProductChange()">
-                      <option value="">Выберите продукт</option>
-                      <template x-for="p in products" :key="p.id">
-                        <option :value="String(p.id)" x-text="p.name"></option>
-                      </template>
-                    </select>
-                  </div>
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-env">Контур</label>
-                    <select id="collector-run-env" class="cf-select" x-model="runEnvId" :disabled="!envEnabled" @change="onEnvChange()">
-                      <option value="">Выберите контур</option>
-                      <template x-for="e in envs" :key="e.id">
-                        <option :value="String(e.id)" x-text="e.name"></option>
-                      </template>
-                    </select>
-                  </div>
-                  <div class="filter-group collector-launch-field">
-                    <label class="filter-label" for="collector-run-infra">Тип инфраструктуры</label>
-                    <select id="collector-run-infra" class="cf-select" x-model="runInfraType" :disabled="!infraEnabled" @change="onInfraChange()">
-                      <option value="">Выберите тип</option>
-                      <option value="okd">OKD</option>
-                      <option value="vm">VM</option>
-                      <option value="okd_container">Контейнеры</option>
-                    </select>
-                  </div>
-                  <div class="filter-group collector-launch-field collector-launch-field--grow">
-                    <label class="filter-label" for="collector-run-object">Объект</label>
-                    <select id="collector-run-object" class="cf-select" x-model="runObjectId" :disabled="!objectEnabled" @change="onObjectChange()">
-                      <option value="">Все объекты (по фильтрам выше)</option>
-                      <template x-for="o in objectsForRun" :key="o.id">
-                        <option :value="String(o.id)" x-text="objectLabel(o)"></option>
-                      </template>
-                    </select>
-                  </div>
-                  <div class="filter-group collector-launch-field collector-launch-field--grow collector-launch-metric-actions-wrap">
-                    <label class="filter-label" for="collector-run-metric">Метрика</label>
-                    <div class="collector-launch-metric-actions-row">
-                      <select id="collector-run-metric" class="cf-select collector-launch-metric-select-flex"
-                              x-model="runMetricId" :disabled="!metricEnabled">
-                        <option value="">Все enabled метрики объекта</option>
-                        <template x-for="m in metricsForObject" :key="m.metric_id">
-                          <option :value="String(m.metric_id)" x-text="m.metric_name"></option>
-                        </template>
-                      </select>
-                      <div class="collector-launch-actions collector-launch-actions--metric-line">
-                        <button type="button" class="btn btn-primary collector-launch-submit"
-                                :disabled="!canStartRun" @mousedown.prevent="startRun()">
-                          <span x-show="!running">Запустить сбор</span>
-                          <span x-show="running">Выполняется…</span>
-                        </button>
-                        <button type="button" class="btn btn-secondary" :disabled="running || loading"
-                                @mousedown.prevent="load()">
-                          Обновить историю
-                        </button>
-                        <button type="button" class="btn btn-secondary" :disabled="running || loading"
-                                @mousedown.prevent="resetRunFilters()">
-                          Сбросить
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
+            <div class="collector-page-head__actions">
+              <button type="button" class="btn btn-primary" :disabled="loading || running" @mousedown.prevent="openLaunchDrawer()">
+                Запуск…
+              </button>
+              <button type="button" class="btn btn-warn" :disabled="loading" @mousedown.prevent="openCleanupModal()">
+                Очистка…
+              </button>
             </div>
+          </div>
+
+          <!-- KPI strip -->
+          <div class="collector-kpi-strip" aria-label="Сводка за последние 24 часа">
+            <template x-for="c in kpiCards" :key="c.title">
+              <button type="button" class="collector-kpi-chip"
+                      :class="{
+                        'collector-kpi-chip--queued':  c.statusKey==='queued',
+                        'collector-kpi-chip--running': c.statusKey==='running',
+                        'collector-kpi-chip--success': c.statusKey==='success',
+                        'collector-kpi-chip--failed':  c.statusKey==='failed'
+                      }"
+                      :disabled="statsLoading"
+                      @mousedown.prevent="applyKpiFilter(c.statusKey)"
+                      :title="c.hint || ''">
+                <span class="collector-kpi-chip__k" x-text="c.title"></span>
+                <span class="collector-kpi-chip__v" x-text="statsLoading ? '…' : c.value"></span>
+              </button>
+            </template>
           </div>
 
           <div x-show="err" class="error-bar collector-run-error">
@@ -1277,17 +1259,40 @@
           </div>
 
           <div class="card">
-            <div class="card-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-              <span>История</span>
-              <div class="filter-group" style="margin:0">
-                <label class="filter-label">Строк</label>
-                <select class="cf-select" style="min-width:72px" x-model.number="limit" @change="load()">
+            <div class="collector-tablebar-wrap">
+              <div class="collector-tablebar" role="group" aria-label="Фильтры таблицы">
+              <div class="collector-tablebar__item">
+                <span class="collector-tablebar__label">Строк</span>
+                <select class="cf-select collector-tablebar__select collector-tablebar__select--limit"
+                        x-model.number="limit" @change="load()">
                   <option :value="25">25</option>
                   <option :value="50">50</option>
                   <option :value="100">100</option>
                 </select>
               </div>
-              <button class="btn btn-sm" :disabled="loading" @mousedown.prevent="load()">Обновить</button>
+
+              <div class="collector-tablebar__item">
+                <span class="collector-tablebar__label">Статус</span>
+                <select class="cf-select collector-tablebar__select collector-tablebar__select--status"
+                        x-model="historyStatus">
+                  <option value="">Все</option>
+                  <option value="queued">queued</option>
+                  <option value="running">running</option>
+                  <option value="success">success</option>
+                  <option value="failed">failed</option>
+                </select>
+              </div>
+
+              <div class="collector-tablebar__spacer"></div>
+
+              <div class="collector-tablebar__actions">
+                <button type="button" class="btn-icon collector-tablebar__refresh"
+                        :disabled="loading" title="Обновить"
+                        @mousedown.prevent="load(); loadStats()">
+                  <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+                </button>
+              </div>
+            </div>
             </div>
             <div x-show="loading" class="spinner" style="margin:24px auto"></div>
             <div x-show="!loading" class="table-wrap">
@@ -1296,38 +1301,41 @@
                   <tr>
                     <th>ID</th>
                     <th>Коллектор</th>
-                    <th>Источник</th>
-                    <th>Дней</th>
                     <th>Продукт</th>
                     <th>Контур</th>
                     <th>Тип</th>
                     <th>Объект</th>
                     <th>Метрика</th>
-                    <th>Период (даты)</th>
-                    <th>Старт</th>
-                    <th>Конец обхода</th>
-                    <th>Завершён</th>
-                    <th>Статус</th>
-                    <th title="Строк в metrics">Серв.</th>
-                    <th title="Строк в app_metrics">App</th>
+                    <th class="th-sort" @mousedown.prevent="setSort('started_at')">
+                      Старт <span class="th-sort__ico" x-text="sortIcon('started_at')"></span>
+                    </th>
+                    <th class="th-sort" @mousedown.prevent="setSort('completed_at')">
+                      Завершён <span class="th-sort__ico" x-text="sortIcon('completed_at')"></span>
+                    </th>
+                    <th class="th-sort" @mousedown.prevent="setSort('status')">
+                      Статус <span class="th-sort__ico" x-text="sortIcon('status')"></span>
+                    </th>
+                    <th title="Строк в metrics" class="th-sort" @mousedown.prevent="setSort('service_metrics_count')">
+                      Серв. <span class="th-sort__ico" x-text="sortIcon('service_metrics_count')"></span>
+                    </th>
+                    <th title="Строк в app_metrics" class="th-sort" @mousedown.prevent="setSort('app_metrics_count')">
+                      App <span class="th-sort__ico" x-text="sortIcon('app_metrics_count')"></span>
+                    </th>
                     <th>Ошибка</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <template x-for="row in runs" :key="row.id">
-                    <tr>
+                  <template x-for="row in filteredRuns" :key="row.id">
+                    <tr class="collector-run-row" :class="{ 'collector-run-row--active': selectedRun && selectedRun.id === row.id }"
+                        @mousedown.prevent="selectRun(row)">
                       <td x-text="row.id"></td>
                       <td><code class="code-badge" x-text="row.collector_type"></code></td>
-                      <td x-text="row.trigger_source"></td>
-                      <td x-text="row.days"></td>
                       <td class="desc-cell" style="font-size:12px" x-text="productLabel(row)"></td>
                       <td class="desc-cell" style="font-size:12px" x-text="environmentLabel(row)"></td>
                       <td><code class="code-badge" x-text="row.infra_type || '—'"></code></td>
                       <td class="desc-cell" style="font-size:12px" x-text="row.virtual_machine_id || row.okd_id || row.container_id || '—'"></td>
                       <td class="desc-cell" style="font-size:12px" x-text="row.metric_id || '—'"></td>
-                      <td><span x-text="fmtDate(row.date_slice_from)"></span> — <span x-text="fmtDate(row.date_slice_to)"></span></td>
                       <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.started_at)"></td>
-                      <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.iteration_finished_at)"></td>
                       <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.completed_at)"></td>
                       <td><span :class="statusClass(row.status)" x-text="row.status"></span></td>
                       <td x-text="row.service_metrics_count"></td>
@@ -1338,10 +1346,254 @@
                 </tbody>
               </table>
               <p x-show="!loading && runs.length===0" class="hint" style="padding:16px;color:#94a3b8">
-                Нет записей. Выполните <code>python seed_dev_data.py</code> (демо-журнал) или запустите коллектор.
+                Нет записей. Запустите сбор или дождитесь планового запуска.
               </p>
             </div>
           </div>
+
+          <!-- Модалка: очистка журнала -->
+          <div x-show="cleanupOpen" x-cloak class="rm-modal-overlay" role="dialog" aria-modal="true" aria-label="Очистка журнала">
+            <div class="rm-modal-dialog" style="max-width:520px">
+              <h3 class="rm-modal-title">Очистить журнал</h3>
+              <p class="rm-modal-text">
+                Удаляются записи, которые стартовали <strong>раньше</strong> выбранной даты. По умолчанию записи со статусом <code>running</code> не удаляются.
+              </p>
+
+              <div class="filter-group" style="margin:0 0 12px">
+                <label class="filter-label" for="collector-cleanup-date">Удалить старше даты</label>
+                <input id="collector-cleanup-date" type="date" class="cf-input cf-input--date"
+                       x-model="cleanupStartedBefore" @change="previewCleanup()">
+              </div>
+
+              <div class="filter-group" style="margin:0 0 12px">
+                <div class="filter-label" style="margin-bottom:6px">Статусы</div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px">
+                  <label class="rm-check">
+                    <input type="checkbox" x-model="cleanupStatusQueued" @change="previewCleanup()">
+                    queued
+                  </label>
+                  <label class="rm-check">
+                    <input type="checkbox" x-model="cleanupStatusSuccess" @change="previewCleanup()">
+                    success
+                  </label>
+                  <label class="rm-check">
+                    <input type="checkbox" x-model="cleanupStatusFailed" @change="previewCleanup()">
+                    failed
+                  </label>
+                  <label class="rm-check">
+                    <input type="checkbox" x-model="cleanupStatusRunning" :disabled="!cleanupForceDeleteRunning" @change="previewCleanup()">
+                    running
+                  </label>
+                </div>
+              </div>
+
+              <label class="rm-check" style="margin:0 0 12px">
+                <input type="checkbox" x-model="cleanupForceDeleteRunning" @change="cleanupStatusRunning=false; previewCleanup()">
+                Force: разрешить удалять <code>running</code> (опасно)
+              </label>
+
+              <div class="rm-modal-text" style="margin-bottom:12px">
+                <span x-show="cleanupLoading">Считаю…</span>
+                <span x-show="!cleanupLoading">
+                  Будет удалено записей: <strong x-text="cleanupPreviewCount == null ? '—' : cleanupPreviewCount"></strong>
+                </span>
+              </div>
+
+              <div class="filter-group" style="margin:0 0 16px">
+                <label class="filter-label" for="collector-cleanup-confirm">Подтверждение</label>
+                <input id="collector-cleanup-confirm" class="cf-input" placeholder="Введите DELETE"
+                       x-model="cleanupConfirmText">
+              </div>
+
+              <div class="rm-modal-actions">
+                <button type="button" class="btn btn-secondary" :disabled="cleanupLoading" @mousedown.prevent="closeCleanupModal()">
+                  Отмена
+                </button>
+                <button type="button" class="btn btn-warn" :disabled="cleanupLoading" @mousedown.prevent="runCleanup()">
+                  Удалить
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Drawer справа: запуск / детали -->
+          <div x-show="drawerOpen" x-cloak class="collector-drawer-overlay" @mousedown.self="closeDrawer()"></div>
+          <aside class="collector-drawer" :class="{ 'collector-drawer--open': drawerOpen }" aria-label="Панель">
+            <div class="collector-drawer__head">
+              <div class="collector-drawer__tabs" role="tablist" aria-label="Режим панели">
+                <button type="button" class="collector-drawer__tab" :class="{ 'collector-drawer__tab--active': drawerTab==='details' }"
+                        @mousedown.prevent="drawerTab='details'">Детали</button>
+                <button type="button" class="collector-drawer__tab" :class="{ 'collector-drawer__tab--active': drawerTab==='launch' }"
+                        @mousedown.prevent="drawerTab='launch'">Запуск</button>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" @mousedown.prevent="closeDrawer()">Закрыть</button>
+            </div>
+
+            <!-- Детали -->
+            <div x-show="drawerTab==='details'" class="collector-drawer__body">
+              <template x-if="!selectedRun">
+                <p class="hint" style="padding:12px 16px;color:#94a3b8">
+                  Выберите строку в таблице, чтобы увидеть детали прогона.
+                </p>
+              </template>
+              <template x-if="selectedRun">
+                <div class="collector-detail-body">
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Run</div>
+                    <div class="collector-detail-v"><strong x-text="'#' + selectedRun.id"></strong></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Источник</div>
+                    <div class="collector-detail-v" x-text="selectedRun.trigger_source || '—'"></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Дней</div>
+                    <div class="collector-detail-v" x-text="selectedRun.days != null ? selectedRun.days : '—'"></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Статус</div>
+                    <div class="collector-detail-v"><span :class="statusClass(selectedRun.status)" x-text="selectedRun.status"></span></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Коллектор</div>
+                    <div class="collector-detail-v"><code class="code-badge" x-text="selectedRun.collector_type"></code></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Период</div>
+                    <div class="collector-detail-v"><span x-text="fmtDate(selectedRun.date_slice_from)"></span> — <span x-text="fmtDate(selectedRun.date_slice_to)"></span></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Конец обхода</div>
+                    <div class="collector-detail-v" x-text="fmtTs(selectedRun.iteration_finished_at)"></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Длительность</div>
+                    <div class="collector-detail-v" x-text="fmtDurationSec(selectedRun.started_at, selectedRun.completed_at)"></div>
+                  </div>
+                  <div class="collector-detail-row">
+                    <div class="collector-detail-k">Записано</div>
+                    <div class="collector-detail-v">
+                      <span x-text="'Серв: ' + selectedRun.service_metrics_count"></span>,
+                      <span x-text="'App: ' + selectedRun.app_metrics_count"></span>
+                    </div>
+                  </div>
+
+                  <div class="collector-detail-actions">
+                    <button type="button" class="btn btn-primary" @mousedown.prevent="repeatSelectedRun()">Повторить</button>
+                    <button type="button" class="btn btn-secondary" @mousedown.prevent="copySelectedRunJson()">JSON</button>
+                    <button type="button" class="btn btn-secondary" @mousedown.prevent="clearSelectedRun()">Снять</button>
+                  </div>
+
+                  <div class="collector-detail-block">
+                    <div class="collector-detail-h">Ошибка (если есть)</div>
+                    <pre class="collector-detail-pre" x-text="selectedRun.error_message || '—'"></pre>
+                  </div>
+
+                  <div class="collector-detail-block">
+                    <div class="collector-detail-h">Ошибки воркера</div>
+                    <div x-show="selectedRunErrorsLoading" class="spinner" style="margin:12px auto"></div>
+                    <template x-if="!selectedRunErrorsLoading">
+                      <div>
+                        <p class="hint" style="color:#94a3b8;margin-bottom:8px" x-show="selectedRunErrors.length===0">
+                          Нет записей.
+                        </p>
+                        <template x-for="e in selectedRunErrors" :key="e.id">
+                          <div class="collector-err-item">
+                            <div class="collector-err-meta">
+                              <span x-text="fmtTs(e.created_at)"></span>
+                              <span x-text="'metric_id=' + (e.metric_id ?? '—')"></span>
+                              <span x-text="'collect_target_id=' + (e.collect_target_id ?? '—')"></span>
+                            </div>
+                            <div class="collector-err-msg" x-text="e.message"></div>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- Запуск -->
+            <div x-show="drawerTab==='launch'" class="collector-drawer__body">
+              <div class="collector-drawer__section">
+                <div class="collector-drawer__h">Период и тип</div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-type2">Коллектор</label>
+                  <select id="collector-run-type2" class="cf-select" x-model="runCollector">
+                    <option value="prometheus">prometheus</option>
+                    <option value="keycloak">keycloak</option>
+                    <option value="docker">docker</option>
+                  </select>
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-from2">С</label>
+                  <input id="collector-run-from2" type="date" class="cf-input cf-input--date" x-model="runFromDate">
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-to2">По</label>
+                  <input id="collector-run-to2" type="date" class="cf-input cf-input--date" x-model="runToDate">
+                </div>
+                <div class="collector-detail-actions">
+                  <button type="button" class="btn btn-primary" :disabled="!canRunScheduledAll" @mousedown.prevent="startScheduledAll()">Собрать все</button>
+                </div>
+              </div>
+
+              <div class="collector-drawer__section">
+                <div class="collector-drawer__h">Фильтры запуска</div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-product2">Продукт</label>
+                  <select id="collector-run-product2" class="cf-select" x-model="runProductId" @change="onProductChange()">
+                    <option value="">Выберите продукт</option>
+                    <template x-for="p in products" :key="p.id">
+                      <option :value="String(p.id)" x-text="p.name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-env2">Контур</label>
+                  <select id="collector-run-env2" class="cf-select" x-model="runEnvId" :disabled="!envEnabled" @change="onEnvChange()">
+                    <option value="">Выберите контур</option>
+                    <template x-for="e in envs" :key="e.id">
+                      <option :value="String(e.id)" x-text="e.name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-infra2">Тип</label>
+                  <select id="collector-run-infra2" class="cf-select" x-model="runInfraType" :disabled="!infraEnabled" @change="onInfraChange()">
+                    <option value="">Выберите тип</option>
+                    <option value="okd">OKD</option>
+                    <option value="vm">VM</option>
+                    <option value="okd_container">Контейнеры</option>
+                  </select>
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-object2">Объект</label>
+                  <select id="collector-run-object2" class="cf-select" x-model="runObjectId" :disabled="!objectEnabled" @change="onObjectChange()">
+                    <option value="">Все</option>
+                    <template x-for="o in objectsForRun" :key="o.id">
+                      <option :value="String(o.id)" x-text="objectLabel(o)"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="collector-drawer__row">
+                  <label class="filter-label" for="collector-run-metric2">Метрика</label>
+                  <select id="collector-run-metric2" class="cf-select"
+                          x-model="runMetricId" :disabled="!metricEnabled">
+                    <option value="">Все enabled метрики объекта</option>
+                    <template x-for="m in metricsForObject" :key="m.metric_id">
+                      <option :value="String(m.metric_id)" x-text="m.metric_name"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="collector-detail-actions">
+                  <button type="button" class="btn btn-primary" :disabled="!canStartRun" @mousedown.prevent="startRun()">Запустить</button>
+                  <button type="button" class="btn btn-secondary" :disabled="running || loading" @mousedown.prevent="resetRunFilters()">Сбросить</button>
+                </div>
+              </div>
+            </div>
+          </aside>
         </div>
       </template>
 

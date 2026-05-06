@@ -1502,7 +1502,7 @@ InfraAdvisor/
 
 ### 12.1 Запуск полного стека в Docker (рекомендуется)
 
-Поднимает PostgreSQL (пустая БД), затем **Spring Boot** накатывает **Flyway** и демо-данные из `fill_data.sql` (профиль `docker`), затем UI — см. `docker-compose.dev.yml`:
+Поднимает PostgreSQL (пустая БД), затем **Spring Boot** накатывает **Flyway** (профиль `docker`), затем UI — см. `docker-compose.dev.yml`:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --build
@@ -1561,7 +1561,7 @@ mvn -q spring-boot:run
 
 ### 12.4 Тестовые и демо-данные
 
-Для **Java**-ветки схема и справочники накатываются **Flyway** (`db/migration/`); демо — `scripts/fill_data.sql` (docker); в интеграционных тестах после Flyway выполняется **`src/test/resources/fill_data_tests.sql`**. Исторический сценарий **`seed_dev_data.py`** относится к Python-проекту и в этом репозитории может отсутствовать.
+Для **Java**-ветки схема и справочники накатываются **Flyway** (`db/migration/`); инфраструктура (продукты/OKD/VM/контейнеры) создаётся пользователем через импорт; в интеграционных тестах после Flyway выполняется **`src/test/resources/fill_data_tests.sql`**. Исторический сценарий **`seed_dev_data.py`** относится к Python-проекту и в этом репозитории может отсутствовать.
 
 ---
 
@@ -1649,7 +1649,7 @@ mvn -q spring-boot:run
 | docker-compose.local.yml (только PostgreSQL) | ✅ Реализован |
 | Dockerfile бэкенда (JVM / Spring Boot — см. compose) | ✅ Реализован |
 | Dockerfile UI (многоэтапный, nginx + alpine.js + chart.js + xlsx) | ✅ Реализован |
-| `scripts/fill_data.sql` (демо после Flyway в compose) | ✅ Используется |
+| Демо-скрипт заполнения объектов | ⛔ Не используется (инициализация только через импорт) |
 | **Не реализовано (опционально)** | |
 | Встроенный фоновой массовый коллектор (как Python `run_collector.py`) | ⬜ Заменён на **`POST /metric/load`** + внешний планировщик |
 | Авторизация пользователей в UI | ⬜ Не реализована |

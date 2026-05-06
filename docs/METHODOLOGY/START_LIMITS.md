@@ -174,7 +174,10 @@ groups:
         expr: node_load5 / on(instance) group_left vcpu_count
 ```
 
-Для `vcpu_count` лучше иметь отдельную нормализованную series, например из inventory или из `machine_cpu_cores`, если метрика в среде есть.
+Для `vcpu_count` лучше иметь отдельную нормализованную series.
+Практичный вариант, который почти всегда есть вместе с node-exporter: посчитать количество CPU по лейблу `cpu` в `node_cpu_seconds_total`.
+Пример (универсально и правильно “по каждой VM отдельно”):
+`count by (instance) (count by (instance, cpu) (node_cpu_seconds_total{instance="<vm>"}))`.
 
 ---
 

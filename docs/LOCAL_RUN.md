@@ -27,7 +27,8 @@ docker compose -f docker-compose.dev.yml up -d --build
 Что происходит:
 - **Первый запуск:** в томе появляется новая БД `infra_advisor` (имя из `POSTGRES_DB` в `docker-compose.dev.yml`).
 - **Повторный запуск** (том уже есть): Postgres поднимается **с теми же данными**, что были в прошлый раз.
-- `app` (профиль `docker`) при старте накатывает **Flyway** из `src/main/resources/db/migration/`, затем применяет демо-данные из смонтированного `scripts/fill_data.sql`.
+- `app` (профиль `docker`) при старте накатывает **Flyway** из `src/main/resources/db/migration/`.
+- Демо-данные (продукты/OKD/VM/контейнеры) **не** создаются автоматически — инициализацию делаем вручную через импорт.
 - `app` ждёт БД и становится “готов” по `/actuator/health`.
 - `ui` стартует только когда `app` здоров.
 

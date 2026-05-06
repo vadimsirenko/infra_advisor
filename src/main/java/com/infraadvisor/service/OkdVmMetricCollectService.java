@@ -132,7 +132,7 @@ public class OkdVmMetricCollectService {
     public void initForOkd(int okdId) {
         verifyOkd(okdId);
         resolveOrInsertOkdCollectTarget(okdId);
-        // Один запрос из metric_catalog — как в scripts/fill_data.sql: не зависит от JPA-сессии и совпадает с сидом.
+        // Один запрос из metric_catalog: не зависит от JPA-сессии и совпадает с логикой импорта/инициализации.
         String insertOkdConfigs =
                 """
                 INSERT INTO okd_collect_config (okd_id, metric_id, handler_type, request_data, interval_sec, enabled)

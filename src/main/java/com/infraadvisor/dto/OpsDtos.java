@@ -6,6 +6,7 @@ import com.infraadvisor.domain.RecommendationRule;
 import com.infraadvisor.domain.RuleThreshold;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * DTO для {@code OpsWebController}: правила рекомендаций, история запусков сборщика.
@@ -146,6 +147,43 @@ public final class OpsDtos {
             Integer okdId,
             Integer virtualMachineId,
             Integer metricId) {}
+
+    /**
+     * Очистка журнала запусков коллектора.
+     *
+     * <p>Правила:
+     * <ul>
+     *   <li>Удаляем только записи, у которых {@code started_at < started_before} (по UTC).</li>
+     *   <li>По умолчанию {@code running} не удаляем, даже если он передан в {@code statuses}.</li>
+     *   <li>Для реального удаления требуется {@code confirm_text=DELETE}. Для предпросмотра используйте {@code dry_run=true}.</li>
+     * </ul>
+     */
+    public record CollectorRunsCleanupRequest(
+            LocalDate startedBefore,
+            List<String> statuses,
+            Boolean forceDeleteRunning,
+            String confirmText,
+            Boolean dryRun) {}
+
+    /** Результат очистки журнала: либо предпросмотр (to_delete), либо удаление (deleted). */
+    public record CollectorRunsCleanupResult(int toDelete, int deleted) {}
+
+    /** KPI по журналу запусков коллекторов (обычно за последние 24 часа). */
+    public record CollectorRunsStats(
+            int queued,
+            int running,
+            int success,
+            int failed,
+            double avgDurationSec) {}
+
+    /** Одна ошибка воркера для конкретного run_id (collector_run_errors). */
+    public record CollectorRunErrorRow(
+            long id,
+            int runId,
+            Integer metricId,
+            Integer collectTargetId,
+            String message,
+            Instant createdAt) {}
 
     public static CollectorRunLogRow fromCollectorRun(CollectorRunLog e) {
         return new CollectorRunLogRow(

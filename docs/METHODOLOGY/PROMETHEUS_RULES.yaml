@@ -20,13 +20,17 @@ groups:
 
       - record: vm:vcpu_count
         expr: |
-          machine_cpu_cores
+          # Количество vCPU (ядер), как видит ОС.
+          # Считаем через node_cpu_seconds_total, потому что это самый стабильный источник при node-exporter.
+          count by (instance) (
+            count by (instance, cpu) (node_cpu_seconds_total)
+          )
 
       - record: vm:load_per_vcpu
         expr: |
           node_load5
           / on(instance)
-          clamp_min(machine_cpu_cores, 1)
+          clamp_min(vm:vcpu_count, 1)
 
       - record: vm:mem_total_bytes
         expr: |
