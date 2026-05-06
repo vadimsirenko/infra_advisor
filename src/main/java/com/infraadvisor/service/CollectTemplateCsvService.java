@@ -93,7 +93,7 @@ public class CollectTemplateCsvService {
                 """
                 SELECT p.code AS product_code,
                        e.code AS environment_code,
-                       COALESCE(NULLIF(btrim(s.infra_type),''), 'container') AS object_type,
+                       COALESCE(NULLIF(btrim(mc.infra_type),''), 'container') AS object_type,
                        COALESCE(NULLIF(btrim(s.code),''), ('#' || s.id::text)) AS object_name,
                        mc.code AS metric_code,
                        (cfg.request_data->>'query') AS query
