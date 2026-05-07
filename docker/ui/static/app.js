@@ -1042,8 +1042,9 @@ function pageResourceDetail() {
 
     diskLabel() {
       const infra = String(this.service?.infra_type || '').toLowerCase();
-      // VM: диск целиком, как в «Управление ресурсами» (HDD).
-      if (infra === 'vm') return 'HDD';
+      // VM: сейчас расчёт диска привязан к mountpoint="/".
+      // Чтобы не вводить в заблуждение, явно показываем это в UI.
+      if (infra === 'vm') return 'HDD (/)';
       // OKD namespace + контейнеры: корректнее называть «Storage».
       if (infra === 'okd' || infra === 'okd_container') return 'Storage';
       return 'HDD';
