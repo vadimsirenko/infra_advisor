@@ -159,7 +159,9 @@ public class AnalysisService {
 
         List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
         Map<String, Double> thresholds = loadThresholdContext();
-        LocalDate endDay = to.atZone(ZoneId.systemDefault()).toLocalDate();
+        // Окна правил v2 считаем по "суткам" метрики (metric_date). Чтобы не ловить сдвиги на границе дня,
+        // фиксируем трактовку суток как UTC (как и в агрегациях VM/OKD по metric_date).
+        LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
         // Оконные контексты: собираем по всем правилам (okd_container), но маппим уже на конкретный сервис.
         Map<Integer, Map<String, WindowValue>> windowBySvc =
                 windowAggregationLoader.loadForContainers(endDay, serviceIds, collectWindowReqs(rules));
@@ -317,7 +319,8 @@ public class AnalysisService {
 
                 List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
                 Map<String, Double> thresholds = loadThresholdContext();
-                LocalDate endDay = to.atZone(ZoneId.systemDefault()).toLocalDate();
+                // См. комментарий в analyze(): окна по суткам считаем в UTC.
+                LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
                 Map<Integer, Map<String, WindowValue>> windowBySvc =
                         windowAggregationLoader.loadForContainers(endDay, serviceIds, collectWindowReqs(rules));
 
@@ -541,7 +544,8 @@ public class AnalysisService {
         Map<String, Double> ctx =
                 new HashMap<>(metricsAggregationLoader.loadAggregatedForCollectTarget(from, to, ctId, infra));
         ctx.putAll(loadThresholdContext());
-        LocalDate endDay = to.atZone(ZoneId.systemDefault()).toLocalDate();
+        // См. комментарий выше: окна по суткам считаем в UTC.
+        LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
         List<RecommendationRule> allRules = recommendationRuleRepository.findEnabledWithFormula();
         List<RecommendationRule> rules =
                 allRules.stream()
@@ -712,7 +716,7 @@ public class AnalysisService {
     }
 
     private static Coverage coverageForFormula(String preparedFormula, Map<String, WindowValue> wctx) {
-        if (preparedFormula == null || preparedFormula.isBlank() || wctx == null || wctx.isEmpty()) {
+        if (preparedFormula == null || preparedFormula.isBlank()) {
             return new Coverage("high", 0, 0);
         }
         Pattern p = Pattern.compile("\\b[A-Z0-9_]+__(MAX|MIN|AVG|LAST)__W(1|7|14|30|60|90)\\b");
@@ -725,7 +729,7 @@ public class AnalysisService {
             any = true;
             String key = m.group(0);
             int needFallback = Integer.parseInt(m.group(2));
-            WindowValue v = wctx.get(key);
+            WindowValue v = (wctx == null) ? null : wctx.get(key);
             if (v == null) {
                 worstRatio = 0.0;
                 worstPresent = 0;
@@ -741,7 +745,14 @@ public class AnalysisService {
                 worstNeeded = need;
             }
         }
-        if (!any) return new Coverage("high", 0, 0);
+        // Если формула не использует оконные функции — по покрытию данных сказать нечего.
+        if (!any) {
+            return new Coverage("high", 0, 0);
+        }
+        // Если оконные переменные есть, но контекста нет/он пустой — это "нет данных", а не "high".
+        if (wctx == null || wctx.isEmpty()) {
+            return new Coverage("low", 0, Math.max(worstNeeded, 1));
+        }
         String conf = worstRatio >= 0.95 ? "high" : worstRatio >= 0.60 ? "medium" : "low";
         return new Coverage(conf, worstPresent, worstNeeded);
     }

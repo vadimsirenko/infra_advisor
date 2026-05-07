@@ -63,12 +63,6 @@ public class AnalysisWindowAggregationLoader {
     }
 
     private static String buildSql(boolean joinContainers, String idCol, String idFilter) {
-        String join =
-                joinContainers
-                        ? "JOIN collect_target ct ON ct.id = m.collect_target_id"
-                        : "JOIN collect_target ct ON ct.id = m.collect_target_id";
-        // note: joinContainers just affects selected id and filter; ct always joined
-
         return """
                WITH req(metric_code, days, agg, var_key) AS (
                  %s
@@ -82,11 +76,13 @@ public class AnalysisWindowAggregationLoader {
                    m.metric_date,
                    (m.value / GREATEST(COALESCE(NULLIF(mc.metric_coeff, 0), 1), 1)) AS v
                  FROM req r
-                 JOIN metric_catalog mc ON mc.code = r.metric_code
+                 -- Важно: code в каталоге не глобально уникален (есть разрез infra_type),
+                 -- поэтому всегда матчимся по паре (code, infra_type) через collect_target.
+                 JOIN collect_target ct ON ct.infra_type = ?
+                 JOIN metric_catalog mc ON mc.code = r.metric_code AND mc.infra_type = ct.infra_type
                  JOIN metrics m ON m.metric_id = mc.id
-                 %s
                  WHERE %s
-                   AND ct.infra_type = ?
+                   AND ct.id = m.collect_target_id
                    AND m.metric_date <= ?
                    AND m.metric_date >= (?::date - (r.days - 1) * INTERVAL '1 day')::date
                ),
@@ -117,7 +113,7 @@ public class AnalysisWindowAggregationLoader {
                FROM present p
                LEFT JOIN agg a ON a.obj_id = p.obj_id AND a.var_key = p.var_key
                LEFT JOIN last_rows l ON l.obj_id = p.obj_id AND l.var_key = p.var_key
-               """.formatted(valuesBlockPlaceholder(reqPlaceholderCount()), idCol, join, idFilter);
+               """.formatted(valuesBlockPlaceholder(reqPlaceholderCount()), idCol, idFilter);
     }
 
     // Placeholder for VALUES block: we fill it at runtime.
@@ -173,12 +169,12 @@ public class AnalysisWindowAggregationLoader {
             ps.setString(idx++, r.agg().name());
             ps.setString(idx++, r.varKey());
         }
+        // first param in base CTE: infra_type for the (code, infra_type) match in metric_catalog
+        ps.setString(idx++, infraType);
         if (containerIds != null) {
             ps.setArray(idx++, con.createArrayOf("int4", containerIds.toArray()));
-            ps.setString(idx++, "okd_container");
         } else {
             ps.setInt(idx++, collectTargetIds.get(0));
-            ps.setString(idx++, infraType);
         }
         ps.setDate(idx++, Date.valueOf(endDay));
         ps.setDate(idx++, Date.valueOf(endDay));
