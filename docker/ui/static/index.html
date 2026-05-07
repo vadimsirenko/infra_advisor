@@ -665,6 +665,7 @@
                     <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(7).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">7д</button>
                     <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(30).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">30д</button>
                     <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(90).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">90д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(365).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">1год</button>
                   </div>
                 </div>
               </div>

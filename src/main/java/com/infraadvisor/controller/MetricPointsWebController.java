@@ -61,8 +61,11 @@ public class MetricPointsWebController {
             throw new IllegalArgumentException("to_ts должен быть >= from_ts");
         }
         long days = ChronoUnit.DAYS.between(from, to);
-        if (days > 92) {
-            throw new IllegalArgumentException("Диапазон дат слишком большой (макс 92 дня)");
+        // Ограничение нужно, чтобы не уронить UI/БД слишком большим ответом.
+        // Раньше было "≈ 3 месяца", теперь — до 2 лет.
+        // Берём 366*2, чтобы покрыть високосный год.
+        if (days > 732) {
+            throw new IllegalArgumentException("Диапазон дат слишком большой (макс 2 года)");
         }
         if (page < 0) {
             throw new IllegalArgumentException("page должен быть >= 0");
