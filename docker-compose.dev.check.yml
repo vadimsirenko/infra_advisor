@@ -1,0 +1,81 @@
+###############################################################################
+#  Проверка миграций БД “с нуля” (без риска для вашей основной dev-БД)
+#
+#  Отличия от docker-compose.dev.yml:
+#  - нет container_name → можно запускать параллельно (изоляция через project name)
+#  - нет фиксированного имени сети → сеть создаётся автоматически с префиксом проекта
+#  - другие порты на хосте → не конфликтует с dev-окружением
+#
+#  Перед запуском ОБЯЗАТЕЛЬНО соберите JAR:
+#    ./mvnw.cmd -q clean package -DskipTests
+###############################################################################
+
+services:
+  postgres:
+    image: postgres:15.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: infra_advisor
+      POSTGRES_USER: metrics
+      POSTGRES_PASSWORD: metrics
+    ports:
+      - "15432:5432"
+    volumes:
+      - infra_advisor_pgdata_check:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metrics -d infra_advisor"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  app:
+    build:
+      context: .
+      dockerfile: ./docker/app/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.external
+        required: false
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: infra_advisor
+      POSTGRES_USER: metrics
+      POSTGRES_PASS: metrics
+      SPRING_PROFILES_ACTIVE: docker
+      HIBERNATE_SQL_LOG_LEVEL: ${HIBERNATE_SQL_LOG_LEVEL:-WARN}
+      HIBERNATE_BIND_LOG_LEVEL: ${HIBERNATE_BIND_LOG_LEVEL:-WARN}
+      SPRING_JDBC_LOG_LEVEL: ${SPRING_JDBC_LOG_LEVEL:-WARN}
+      SPRING_JDBC_TEMPLATE_LOG_LEVEL: ${SPRING_JDBC_TEMPLATE_LOG_LEVEL:-WARN}
+      SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL: ${SPRING_JDBC_STATEMENT_CREATOR_LOG_LEVEL:-WARN}
+    ports:
+      - "18080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/actuator/health >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  ui:
+    build:
+      context: .
+      dockerfile: docker/ui/Dockerfile
+      args:
+        STATIC_HASH: ${STATIC_HASH:-dev}
+        NPM_STRICT_SSL: ${NPM_STRICT_SSL:-false}
+    restart: unless-stopped
+    ports:
+      - "14200:80"
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  infra_advisor_pgdata_check:
+

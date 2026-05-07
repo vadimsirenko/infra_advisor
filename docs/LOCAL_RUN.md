@@ -70,6 +70,30 @@ docker compose -f docker-compose.dev.yml up -d --build
 docker compose -f docker-compose.dev.yml down
 ```
 
+### 4.1) Проверить миграции БД “с нуля” (самый безопасный способ)
+
+Иногда нужно убедиться, что вся цепочка Flyway‑миграций накатывается на **пустую** БД с нуля (например после добавления новой `V*__*.sql`).
+
+**Важно:** проверка делается в отдельном docker‑проекте и отдельном томе Postgres, так что ваша “обычная” dev‑БД не затрагивается.
+
+Команды для Windows (PowerShell), в корне проекта:
+
+```bash
+./mvnw.cmd -q clean package -DskipTests
+docker compose -f docker-compose.dev.check.yml -p infraadvisor_migrations_check up -d --build
+```
+
+Проверить, что всё поднялось:
+
+- API health: `http://127.0.0.1:18080/actuator/health`
+- UI: `http://127.0.0.1:14200`
+
+Остановить и удалить **только проверочную** БД/том:
+
+```bash
+docker compose -f docker-compose.dev.check.yml -p infraadvisor_migrations_check down -v
+```
+
 Полный сброс (включая данные Postgres):
 
 ```bash
