@@ -14,6 +14,13 @@ import java.util.Set;
  * <p>Берём фактические лимиты/размеры из контекста метрик (как в правилах) и целевые значения по
  * формулам из {@code METHODOLOGY.v2.md} для сработавших правил. Если даунсайз VM заблокирован gate —
  * дельту для соответствующего измерения не применяем.
+ *
+ * <p><b>Только VM и OKD namespace (не контейнеры):</b> в таблице «Управление ресурсами», Excel и в карточке
+ * (кроме графиков) текущие лимиты CPU / RAM / storage показываем округлённо — до целых ядер и целых Гб.
+ * Сначала считаем To-Be по методологии «как есть», затем дельту = To-Be − As-Is без округления лимитов; для
+ * экрана и отчётов дельту ужимаем до целого в сторону нуля (см. {@link #deltaWholeTowardZero}), а итоговый To-Be
+ * на экране = округлённый As-Is + эта дельта. Неокруглённые величины продублированы в полях {@code *Exact} в
+ * {@link com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow}.
  */
 public final class ResourceSizingCalculator {
 
@@ -65,7 +72,8 @@ public final class ResourceSizingCalculator {
                 fsToBeB,
                 true,
                 "container",
-                containerId);
+                containerId,
+                false);
     }
 
     public static ResourceSizingRow virtualMachine(
@@ -110,7 +118,8 @@ public final class ResourceSizingCalculator {
                 diskToBeMiB,
                 false,
                 "vm",
-                virtualMachineId);
+                virtualMachineId,
+                true);
     }
 
     public static ResourceSizingRow okdNamespace(
@@ -155,7 +164,8 @@ public final class ResourceSizingCalculator {
                 storToBeMiB,
                 false,
                 "okd",
-                okdId);
+                okdId,
+                true);
     }
 
     private static ResourceSizingRow row(
@@ -172,7 +182,8 @@ public final class ResourceSizingCalculator {
             double diskNativeToBe,
             boolean containerRamDiskUnits,
             String resourceCardType,
-            Integer resourceCardId) {
+            Integer resourceCardId,
+            boolean vmOrOkdNamespaceDisplayRounding) {
         double ramAsIsGiB;
         double ramToBeGiB;
         double diskAsIsGiB;
@@ -188,9 +199,48 @@ public final class ResourceSizingCalculator {
             diskAsIsGiB = mibToGib(diskNativeAsIs);
             diskToBeGiB = mibToGib(diskNativeToBe);
         }
-        double cpuDelta = cpuToBe - cpuAsIs;
-        double ramDelta = ramToBeGiB - ramAsIsGiB;
-        double diskDelta = diskToBeGiB - diskAsIsGiB;
+        double cpuDeltaExact = cpuToBe - cpuAsIs;
+        double ramDeltaExact = ramToBeGiB - ramAsIsGiB;
+        double diskDeltaExact = diskToBeGiB - diskAsIsGiB;
+
+        if (vmOrOkdNamespaceDisplayRounding) {
+            double cpuAsIsOut = Math.round(cpuAsIs);
+            double ramAsIsOut = Math.round(ramAsIsGiB);
+            double diskAsIsOut = Math.round(diskAsIsGiB);
+            double cpuDeltaOut = deltaWholeCeil(cpuDeltaExact);
+            double ramDeltaOut = deltaWholeCeil(ramDeltaExact);
+            double diskDeltaOut = deltaWholeCeil(diskDeltaExact);
+            double cpuToBeOut = cpuAsIsOut + cpuDeltaOut;
+            double ramToBeOut = ramAsIsOut + ramDeltaOut;
+            double diskToBeOut = diskAsIsOut + diskDeltaOut;
+            return new ResourceSizingRow(
+                    productCode,
+                    productName,
+                    environmentId,
+                    resourceType,
+                    resourceName,
+                    cpuAsIsOut,
+                    cpuToBeOut,
+                    cpuDeltaOut,
+                    ramAsIsOut,
+                    ramToBeOut,
+                    ramDeltaOut,
+                    diskAsIsOut,
+                    diskToBeOut,
+                    diskDeltaOut,
+                    resourceCardType,
+                    resourceCardId,
+                    cpuAsIs,
+                    cpuToBe,
+                    cpuDeltaExact,
+                    ramAsIsGiB,
+                    ramToBeGiB,
+                    ramDeltaExact,
+                    diskAsIsGiB,
+                    diskToBeGiB,
+                    diskDeltaExact);
+        }
+
         return new ResourceSizingRow(
                 productCode,
                 productName,
@@ -199,15 +249,39 @@ public final class ResourceSizingCalculator {
                 resourceName,
                 r3(cpuAsIs),
                 r3(cpuToBe),
-                r3(cpuDelta),
+                r3(cpuDeltaExact),
                 r2(ramAsIsGiB),
                 r2(ramToBeGiB),
-                r2(ramDelta),
+                r2(ramDeltaExact),
                 r2(diskAsIsGiB),
                 r2(diskToBeGiB),
-                r2(diskDelta),
+                r2(diskDeltaExact),
                 resourceCardType,
-                resourceCardId);
+                resourceCardId,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+    }
+
+    /**
+     * Дельту приводим к целому через {@code ceil}:
+     * <ul>
+     *   <li>{@code -3.51 → -3}</li>
+     *   <li>{@code +3.51 → +4}</li>
+     * </ul>
+     * Так в карточке/Excel не получается «лишнего минуса» на уменьшении из-за округления.
+     */
+    private static double deltaWholeCeil(double delta) {
+        if (!Double.isFinite(delta)) {
+            return 0.0;
+        }
+        return Math.ceil(delta);
     }
 
     private static Map<String, ServiceRecommendation> winners(List<ServiceRecommendation> recs) {

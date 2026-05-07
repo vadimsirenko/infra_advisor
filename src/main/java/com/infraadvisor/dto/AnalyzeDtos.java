@@ -78,7 +78,10 @@ public class AnalyzeDtos {
             Boolean onlyWithRecommendations) {}
 
     /**
-     * Одна строка: CPU в ядрах; RAM и HDD в ГиБ (1024-based), для контейнера HDD — ephemeral storage.
+     * Одна строка: CPU в ядрах; RAM и HDD в Гб (1024-based), для контейнера HDD — ephemeral storage.
+     *
+     * <p>Для VM и OKD namespace в основных полях — округлённый вывод (As-Is к целым, дельта к целым «к нулю»).
+     * Поля {@code *Exact} — сырьё до отображаемого округления; для контейнеров всегда {@code null}.
      */
     public record ResourceSizingRow(
             String productCode,
@@ -97,5 +100,14 @@ public class AnalyzeDtos {
             Double hddDelta,
             /** Для перехода на карточку: те же значения, что в {@code $store.nav.goResource(type, id, ...)}. */
             String resourceCardType,
-            Integer resourceCardId) {}
+            Integer resourceCardId,
+            Double cpuAsIsExact,
+            Double cpuToBeExact,
+            Double cpuDeltaExact,
+            Double ramAsIsExact,
+            Double ramToBeExact,
+            Double ramDeltaExact,
+            Double hddAsIsExact,
+            Double hddToBeExact,
+            Double hddDeltaExact) {}
 }

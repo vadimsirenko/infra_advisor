@@ -11,11 +11,11 @@
     Поэтому подключаем их "неблокирующим" способом: страница рисуется сразу, шрифты догружаются в фоне.
   -->
   <!-- Шрифты и иконки — локальные (см. app.css → @font-face). -->
-  <link rel="stylesheet" href="/app.css?v=dev-20260506-a11y">
+  <link rel="stylesheet" href="/app.css?v=dev-20260506-scheduled-appconfirm">
   <!-- Модальные окна: Alpine.store appModal → класс app-modal-open на <html> -->
-  <script defer src="/modal.js?v=dev-20260506-a11y"></script>
-  <script defer src="/confirm.js?v=dev-20260506-a11y"></script>
-  <script defer src="/notify.js?v=dev-20260506-a11y"></script>
+  <script defer src="/modal.js?v=dev-20260506-scheduled-appconfirm"></script>
+  <script defer src="/confirm.js?v=dev-20260506-scheduled-appconfirm"></script>
+  <script defer src="/notify.js?v=dev-20260506-scheduled-appconfirm"></script>
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
@@ -468,10 +468,10 @@
                   <th class="rm-num">CPU As-Is</th>
                   <th class="rm-num">CPU To-Be</th>
                   <th class="rm-num">CPU Δ</th>
-                  <th class="rm-num">RAM As-Is <span class="rm-unit">(ГиБ)</span></th>
+                  <th class="rm-num">RAM As-Is <span class="rm-unit">(Гб)</span></th>
                   <th class="rm-num">RAM To-Be</th>
                   <th class="rm-num">RAM Δ</th>
-                  <th class="rm-num">HDD As-Is <span class="rm-unit">(ГиБ)</span></th>
+                  <th class="rm-num">HDD As-Is <span class="rm-unit">(Гб)</span></th>
                   <th class="rm-num">HDD To-Be</th>
                   <th class="rm-num">HDD Δ</th>
                 </tr>
@@ -497,15 +497,15 @@
                         <span x-text="r.resource_name || '—'"></span>
                       </template>
                     </td>
-                    <td class="rm-num" x-text="fmtCpu(r.cpu_as_is)"></td>
-                    <td class="rm-num" x-text="fmtCpu(r.cpu_to_be)"></td>
-                    <td class="rm-num" :class="deltaClass(r.cpu_delta)" x-text="fmtCpu(r.cpu_delta)"></td>
-                    <td class="rm-num" x-text="fmtGiB(r.ram_as_is)"></td>
-                    <td class="rm-num" x-text="fmtGiB(r.ram_to_be)"></td>
-                    <td class="rm-num" :class="deltaClass(r.ram_delta)" x-text="fmtGiB(r.ram_delta)"></td>
-                    <td class="rm-num" x-text="fmtGiB(r.hdd_as_is)"></td>
-                    <td class="rm-num" x-text="fmtGiB(r.hdd_to_be)"></td>
-                    <td class="rm-num" :class="deltaClass(r.hdd_delta)" x-text="fmtGiB(r.hdd_delta)"></td>
+                    <td class="rm-num" x-text="fmtRmCpu(r, 'cpu_as_is')"></td>
+                    <td class="rm-num" x-text="fmtRmCpu(r, 'cpu_to_be')"></td>
+                    <td class="rm-num" :class="deltaClass(r.cpu_delta)" x-text="fmtRmCpu(r, 'cpu_delta')"></td>
+                    <td class="rm-num" x-text="fmtRmGb(r, 'ram_as_is')"></td>
+                    <td class="rm-num" x-text="fmtRmGb(r, 'ram_to_be')"></td>
+                    <td class="rm-num" :class="deltaClass(r.ram_delta)" x-text="fmtRmGb(r, 'ram_delta')"></td>
+                    <td class="rm-num" x-text="fmtRmGb(r, 'hdd_as_is')"></td>
+                    <td class="rm-num" x-text="fmtRmGb(r, 'hdd_to_be')"></td>
+                    <td class="rm-num" :class="deltaClass(r.hdd_delta)" x-text="fmtRmGb(r, 'hdd_delta')"></td>
                   </tr>
                 </template>
               </tbody>
@@ -758,15 +758,15 @@
                               <div class="rec-side-h">Текущий сайзинг (As-Is)</div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
                                 <span class="rec-side-k">CPU</span>
-                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.cpu_as_is, 3)"></span>
+                                <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.cpu_as_is, 'cpu')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
-                                <span class="rec-side-k">RAM (ГиБ)</span>
-                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.ram_as_is, 2)"></span>
+                                <span class="rec-side-k">RAM (Гб)</span>
+                                <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.ram_as_is, 'ram')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
-                                <span class="rec-side-k" x-text="diskLabel() + ' (ГиБ)'"></span>
-                                <span class="rec-side-v" x-text="fmtMaybe(sizingRow.hdd_as_is, 2)"></span>
+                                <span class="rec-side-k" x-text="diskLabel() + ' (Гб)'"></span>
+                                <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.hdd_as_is, 'hdd')"></span>
                               </div>
                             </div>
 
@@ -774,15 +774,15 @@
                               <div class="rec-side-h">Предложение (Δ)</div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
                                 <span class="rec-side-k">CPU</span>
-                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.cpu_delta)" x-text="fmtMaybe(sizingRow.cpu_delta, 3)"></span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.cpu_delta)" x-text="fmtCardSizing(sizingRow.cpu_delta, 'cpu')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
-                                <span class="rec-side-k">RAM (ГиБ)</span>
-                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.ram_delta)" x-text="fmtMaybe(sizingRow.ram_delta, 2)"></span>
+                                <span class="rec-side-k">RAM (Гб)</span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.ram_delta)" x-text="fmtCardSizing(sizingRow.ram_delta, 'ram')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
-                                <span class="rec-side-k" x-text="diskLabel() + ' (ГиБ)'"></span>
-                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.hdd_delta)" x-text="fmtMaybe(sizingRow.hdd_delta, 2)"></span>
+                                <span class="rec-side-k" x-text="diskLabel() + ' (Гб)'"></span>
+                                <span class="rec-side-v" :class="deltaTextClass(sizingRow.hdd_delta)" x-text="fmtCardSizing(sizingRow.hdd_delta, 'hdd')"></span>
                               </div>
                             </div>
 
@@ -814,12 +814,12 @@
                                     <code x-text="firstRecByStatus(['add_ram','reduce_ram']).methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.resultLine || ''"></div>
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' ГиБ')?.paramsLine"></div>
+                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.paramsLine"></div>
                                 </div>
                               </template>
 
@@ -831,12 +831,12 @@
                                     <code x-text="firstRecByStatus(['expand_disk','plan_disk_shrink']).methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.resultLine || ''"></div>
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' ГиБ')?.paramsLine"></div>
+                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.paramsLine"></div>
                                 </div>
                               </template>
                             </div>
@@ -1390,11 +1390,10 @@
           <div x-show="cleanupOpen"
                x-cloak
                class="app-modal-backdrop"
-               x-effect="$store.appModal.sync('collector-cleanup', cleanupOpen); if (cleanupOpen) { $nextTick(() => $el.querySelector('#collector-cleanup-date')?.focus?.()); }"
+               x-effect="$store.appModal.sync('collector-cleanup', cleanupOpen)"
                role="dialog"
                aria-modal="true"
                aria-labelledby="collector-cleanup-title"
-               @mousedown.self="cleanupOpen && !cleanupLoading && closeCleanupModal()"
                @keydown.escape.window="cleanupOpen && !cleanupLoading && closeCleanupModal()">
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
@@ -1470,11 +1469,10 @@
           <div x-show="launchModalOpen"
                x-cloak
                class="app-modal-backdrop"
-               x-effect="$store.appModal.sync('collector-launch', launchModalOpen); if (launchModalOpen) { $nextTick(() => $el.querySelector('#collector-run-from-modal')?.focus?.()); }"
+               x-effect="$store.appModal.sync('collector-launch', launchModalOpen)"
                role="dialog"
                aria-modal="true"
                aria-labelledby="collector-launch-title"
-               @mousedown.self="launchModalOpen && !running && closeLaunchModal()"
                @keydown.escape.window="launchModalOpen && !running && closeLaunchModal()">
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
@@ -3076,11 +3074,8 @@
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-confirm-title"
-       @mousedown.self="$store.appConfirm.open && $store.appConfirm.cancel()"
        @keydown.escape.window="$store.appConfirm.open && $store.appConfirm.cancel()">
-    <div class="app-modal-panel app-modal-panel--wide"
-         @click.stop
-         @keydown.tab="$store.appModal.trapTab($event, $el)">
+    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined"
               :class="{ 'app-modal-panel__icon--danger': $store.appConfirm.variant === 'danger' }"
@@ -3096,7 +3091,7 @@
         <button type="button"
                 class="btn"
                 :class="$store.appConfirm.variant === 'danger' ? 'btn-warn' : 'btn-primary'"
-                @mousedown.prevent="$store.appConfirm.accept()"
+                @mousedown.prevent="$store.appConfirm.confirm()"
                 x-text="$store.appConfirm.confirmLabel"></button>
       </div>
     </div>
@@ -3119,15 +3114,12 @@
   <div x-show="$store.appNotify.alertOpen"
        x-cloak
        class="app-modal-backdrop"
-       x-effect="$store.appModal.sync('app-notify-alert', $store.appNotify.alertOpen); if ($store.appNotify.alertOpen) { $nextTick(() => $el.querySelector('.app-modal-panel .btn-primary')?.focus?.()); }"
+       x-effect="$store.appModal.sync('app-notify-alert', $store.appNotify.alertOpen)"
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-notify-alert-title"
-       @mousedown.self="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()"
        @keydown.escape.window="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()">
-    <div class="app-modal-panel app-modal-panel--wide"
-         @click.stop
-         @keydown.tab="$store.appModal.trapTab($event, $el)">
+    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">info</span>
         <h3 id="app-notify-alert-title" class="app-modal-title" x-text="$store.appNotify.alertTitle"></h3>
@@ -3145,7 +3137,7 @@
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
-  <script src="/api.js?v=dev-20260506-a11y"></script>
-  <script src="/app.js?v=dev-20260506-a11y"></script>
+  <script src="/api.js?v=dev-20260506-scheduled-appconfirm"></script>
+  <script src="/app.js?v=dev-20260506-scheduled-appconfirm"></script>
 </body>
 </html>

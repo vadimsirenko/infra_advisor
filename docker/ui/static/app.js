@@ -653,12 +653,12 @@ function pageResourceManagement() {
           'CPU As-Is': r.cpu_as_is,
           'CPU To-Be': r.cpu_to_be,
           'CPU Δ': r.cpu_delta,
-          'RAM As-Is (ГиБ)': r.ram_as_is,
-          'RAM To-Be (ГиБ)': r.ram_to_be,
-          'RAM Δ (ГиБ)': r.ram_delta,
-          'HDD As-Is (ГиБ)': r.hdd_as_is,
-          'HDD To-Be (ГиБ)': r.hdd_to_be,
-          'HDD Δ (ГиБ)': r.hdd_delta,
+          'RAM As-Is (Гб)': r.ram_as_is,
+          'RAM To-Be (Гб)': r.ram_to_be,
+          'RAM Δ (Гб)': r.ram_delta,
+          'HDD As-Is (Гб)': r.hdd_as_is,
+          'HDD To-Be (Гб)': r.hdd_to_be,
+          'HDD Δ (Гб)': r.hdd_delta,
         }));
         const ws = XLSX.utils.json_to_sheet(data);
         const wb = XLSX.utils.book_new();
@@ -686,6 +686,28 @@ function pageResourceManagement() {
       if (v == null || v === '') return '—';
       const n = Number(v);
       if (Number.isNaN(n)) return '—';
+      return n.toFixed(2);
+    },
+
+    /** Для VM и OKD namespace в таблице показываем целые ядра/Гб. */
+    _rowIsVmOrNs(r) {
+      const t = String(r?.resource_card_type || '').toLowerCase();
+      return t === 'vm' || t === 'okd';
+    },
+    fmtRmCpu(r, field) {
+      const v = r ? r[field] : null;
+      if (v == null || v === '') return '—';
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '—';
+      if (this._rowIsVmOrNs(r)) return String(Math.round(n));
+      return n.toFixed(3);
+    },
+    fmtRmGb(r, field) {
+      const v = r ? r[field] : null;
+      if (v == null || v === '') return '—';
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '—';
+      if (this._rowIsVmOrNs(r)) return String(Math.round(n));
       return n.toFixed(2);
     },
 
@@ -968,9 +990,6 @@ function pageResourceDetail() {
     firstRecByStatus(statuses) {
       const set = new Set((statuses || []).map(s => String(s || '')));
       const hit = (this.recommendations || []).find(r => set.has(String(r.result_status || ''))) || null;
-      // #region agent log
-      fetch('http://127.0.0.1:7577/ingest/c87e9a98-4cdf-4327-a38f-2913d9cbe651',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d398d5'},body:JSON.stringify({sessionId:'d398d5',runId:'pre-fix',hypothesisId:'H1',location:'docker/ui/static/app.js:pageResourceDetail.firstRecByStatus',message:'pick rec by status',data:{infraType:this.service?.infra_type, wanted:Array.from(set), got:hit?{methodology_code:hit.methodology_code,result_status:hit.result_status,rule_id:hit.rule_id}:null, all:(this.recommendations||[]).map(r=>({methodology_code:r.methodology_code,result_status:r.result_status,rule_id:r.rule_id}))},timestamp:Date.now()})}).catch(()=>{});
-      // #endregion
       return hit;
     },
 
@@ -979,6 +998,35 @@ function pageResourceDetail() {
       const x = Number(n);
       if (!Number.isFinite(x)) return '—';
       return x.toFixed(digits);
+    },
+
+    mibToGb(mib) {
+      const n = Number(mib);
+      if (!Number.isFinite(n)) return null;
+      return n / 1024.0;
+    },
+    fmtMib(mib) {
+      const n = Number(mib);
+      if (!Number.isFinite(n)) return '—';
+      return String(Math.round(n));
+    },
+    fmtApproxGbFromMib(mib, digits = 2) {
+      const gb = this.mibToGb(mib);
+      if (gb == null) return '—';
+      return `≈ ${gb.toFixed(digits)} Гб`;
+    },
+
+    /** VM и OKD namespace: в карточке (кроме графиков) показываем целые ядра/Гб. */
+    fmtCardSizing(n, kind) {
+      const infra = String(this.service?.infra_type || '').toLowerCase();
+      if (n == null || n === '') return '—';
+      const x = Number(n);
+      if (!Number.isFinite(x)) return '—';
+      if (infra === 'vm' || infra === 'okd') {
+        // Дельты и текущие значения для VM/namespace показываем целыми по правилу ceil.
+        return String(Math.ceil(x));
+      }
+      return kind === 'cpu' ? x.toFixed(3) : x.toFixed(2);
     },
 
     deltaTextClass(d) {
@@ -1091,8 +1139,14 @@ function pageResourceDetail() {
       if (infra === 'vm' && (code === 'R-VM-RAM-UP-01' || code === 'R-VM-RAM-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_MEM_USED__MAX__W30');
         const t = 0.75;
-        // в sizingRow RAM уже в ГиБ, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
-        const ramCurrentMiB = this.ctxVal(rec, 'VM_MEM_TOTAL__MAX__W30');
+        // в sizingRow RAM уже в Гб, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
+        // current: по возможности берём из sizingRow (это то, что использовал бэкенд для As-Is),
+        // иначе fallback на контекст (старые данные).
+        const srAsIsGb = this.sizingRow?.ram_as_is_exact ?? this.sizingRow?.ram_as_is;
+        const ramCurrentMiB =
+          (srAsIsGb != null && Number.isFinite(Number(srAsIsGb)))
+            ? Number(srAsIsGb) * 1024.0
+            : (this.ctxVal(rec, 'VM_MEM_TOTAL') ?? this.ctxVal(rec, 'VM_MEM_TOTAL__MAX__W30'));
         const raw = this.ceilRatio(peak, t);
         const safeK = 0.85;
         const safe = (code === 'R-VM-RAM-DOWN-01') ? this.ceilMul(ramCurrentMiB, safeK) : null;
@@ -1104,7 +1158,7 @@ function pageResourceDetail() {
         const sub =
           code === 'R-VM-RAM-UP-01'
             ? `ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL__MAX__W30', ramCurrentMiB)} * ${K_RAM_SAFE}) )`;
+            : `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)} * ${K_RAM_SAFE}) )`;
 
         const middle =
           raw != null && (code === 'R-VM-RAM-UP-01' || safe != null)
@@ -1113,12 +1167,22 @@ function pageResourceDetail() {
 
         const params = [
           `MemUsed_peak_30d=${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)}`,
-          `RAM_current=${this.formatFormulaCtxValue('VM_MEM_TOTAL__MAX__W30', ramCurrentMiB)}`,
+          `RAM_current=${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)}`,
           `${T_MEM_TARGET}=${t.toFixed(2)}`,
           `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
         ].join(', ');
 
-        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+        // Пояснение для RAM: все промежуточные значения в MiB + рядом перевод в Гб для удобства.
+        const toBeMiB =
+          code === 'R-VM-RAM-UP-01'
+            ? raw
+            : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
+        const deltaMiB = (toBeMiB != null && ramCurrentMiB != null) ? (toBeMiB - Number(ramCurrentMiB)) : null;
+        const mibLine =
+          toBeMiB != null
+            ? `To-Be ${this.fmtMib(toBeMiB)} MiB (${this.fmtApproxGbFromMib(toBeMiB)}), Δ ${this.fmtMib(deltaMiB)} MiB (${this.fmtApproxGbFromMib(deltaMiB)})`
+            : `To-Be — MiB, Δ — MiB`;
+        return { symbolic: sym, resultLine: `${sub}${middle} = ${mibLine}`, paramsLine: params };
       }
 
       // ── VM DISK ──────────────────────────────────────────────────────
@@ -1181,9 +1245,13 @@ function pageResourceDetail() {
       if (infra === 'okd' && (code === 'R-NS-RAM-UP-01' || code === 'R-NS-RAM-DOWN-01')) {
         const used = this.ctxVal(rec, 'NS_QUOTA_MEM_USED__MAX__W30');
         const t = 0.75;
-        // current quota hard memory (MiB) в formula_context может быть, но для safe-step берём As-Is из sizingRow (ГиБ) не подходит
+        // current quota hard memory (MiB) в formula_context может быть, но для safe-step берём As-Is из sizingRow (Гб) не подходит
         // поэтому safe-step для OKD RAM в UI покажем от hard_current_mib из context (если есть), иначе пропустим safe-step.
-        const hardMiB = this.ctxVal(rec, 'NS_QUOTA_MEM_HARD__MAX__W30');
+        const srAsIsGb = this.sizingRow?.ram_as_is_exact ?? this.sizingRow?.ram_as_is;
+        const hardMiB =
+          (srAsIsGb != null && Number.isFinite(Number(srAsIsGb)))
+            ? Number(srAsIsGb) * 1024.0
+            : this.ctxVal(rec, 'NS_QUOTA_MEM_HARD') ?? this.ctxVal(rec, 'NS_QUOTA_MEM_HARD__MAX__W30');
         const raw = this.ceilRatio(used, t);
         const safeK = 0.85;
         const safe = (code === 'R-NS-RAM-DOWN-01') ? this.ceilMul(hardMiB, safeK) : null;
@@ -1196,7 +1264,7 @@ function pageResourceDetail() {
         const sub =
           code === 'R-NS-RAM-UP-01'
             ? `ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD__MAX__W30', hardMiB)} * ${K_RAM_SAFE}) )`;
+            : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD', hardMiB)} * ${K_RAM_SAFE}) )`;
 
         const middle =
           raw != null && (code === 'R-NS-RAM-UP-01' || safe != null)
@@ -1205,12 +1273,21 @@ function pageResourceDetail() {
 
         const params = [
           `MEM_used_peak_30d=${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)}`,
-          `MEM_hard_current=${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD__MAX__W30', hardMiB)}`,
+          `MEM_hard_current=${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD', hardMiB)}`,
           `${T_MEM_TARGET}=${t.toFixed(2)}`,
           `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
         ].join(', ');
 
-        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+        const toBeMiB =
+          code === 'R-NS-RAM-UP-01'
+            ? raw
+            : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
+        const deltaMiB = (toBeMiB != null && hardMiB != null) ? (toBeMiB - Number(hardMiB)) : null;
+        const mibLine =
+          toBeMiB != null
+            ? `To-Be ${this.fmtMib(toBeMiB)} MiB (${this.fmtApproxGbFromMib(toBeMiB)}), Δ ${this.fmtMib(deltaMiB)} MiB (${this.fmtApproxGbFromMib(deltaMiB)})`
+            : `To-Be — MiB, Δ — MiB`;
+        return { symbolic: sym, resultLine: `${sub}${middle} = ${mibLine}`, paramsLine: params };
       }
 
       if (infra === 'okd' && (code === 'R-NS-STOR-UP-01' || code === 'R-NS-STOR-DOWN-01')) {
@@ -1300,7 +1377,16 @@ function pageResourceDetail() {
           `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
         ].join(', ');
 
-        return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
+        const toBeMiB =
+          code === 'R-SVC-RAM-UP-01'
+            ? raw
+            : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
+        const deltaMiB = (toBeMiB != null && ramLimit != null) ? (toBeMiB - Number(ramLimit)) : null;
+        const mibLine =
+          toBeMiB != null
+            ? `To-Be ${this.fmtMib(toBeMiB)} MiB (${this.fmtApproxGbFromMib(toBeMiB)}), Δ ${this.fmtMib(deltaMiB)} MiB (${this.fmtApproxGbFromMib(deltaMiB)})`
+            : `To-Be — MiB, Δ — MiB`;
+        return { symbolic: sym, resultLine: `${sub}${middle} = ${mibLine}`, paramsLine: params };
       }
 
       if (infra === 'okd_container' && (code === 'R-SVC-EPH-UP-01' || code === 'R-SVC-EPH-DOWN-01')) {
