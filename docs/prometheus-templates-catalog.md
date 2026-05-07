@@ -544,3 +544,56 @@
   }
 }
 ```
+
+---
+
+## Семейство `docker`
+
+Для Docker-контейнеров метрики “выделенных ресурсов” обычно берутся из cAdvisor (семейство `container_spec_*`).
+
+Примечания для новичков:
+
+- если у контейнера **нет лимита**, некоторые `container_spec_*` могут отсутствовать или быть 0 — это нормально
+- лейблы у cAdvisor зависят от конфигурации, но в проекте плейсхолдер — это `{container}` (как и для `okd_container`)
+
+### CPU_LIMITS (Docker)
+
+```json
+{
+  "query": "max by (container) (container_spec_cpu_quota{container=\"{container}\"} / clamp_min(container_spec_cpu_period{container=\"{container}\"}, 1))",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": { "mode": "label_match", "label_match": { "container": "{container}" } },
+    "per_timestamp_reduce": "last"
+  }
+}
+```
+
+### RAM_LIMITS (Docker)
+
+```json
+{
+  "query": "max by (container) (container_spec_memory_limit_bytes{container=\"{container}\"})",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": { "mode": "label_match", "label_match": { "container": "{container}" } },
+    "per_timestamp_reduce": "last"
+  }
+}
+```
+
+### FS_LIMIT (Docker)
+
+```json
+{
+  "query": "max by (container) (container_fs_limit_bytes{container=\"{container}\"})",
+  "response_parse": {
+    "format": "prometheus_api_v1",
+    "result_kind": "matrix",
+    "series": { "mode": "label_match", "label_match": { "container": "{container}" } },
+    "per_timestamp_reduce": "last"
+  }
+}
+```
