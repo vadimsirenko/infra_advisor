@@ -81,7 +81,18 @@ public class MetricSeriesService {
                     return ps.isEmpty() ? cb.conjunction() : cb.and(ps.toArray(Predicate[]::new));
                 };
 
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "id.metricDate"));
+        // Важно: сортировка должна идти "с конца периода".
+        // UI берёт "last" как последнее значение в массиве значений, и при лимите size
+        // нам нужно гарантировать, что в ответ попадают самые свежие даты (иначе хвост диапазона отрезается,
+        // и "last" становится не последним за период).
+        //
+        // При этом графики и "по дням" UI всё равно пересортирует у себя.
+        Pageable pageable =
+                PageRequest.of(
+                        page,
+                        size,
+                        Sort.by(Sort.Direction.DESC, "id.metricDate")
+                                .and(Sort.by(Sort.Direction.DESC, "ts")));
         return metricPointRepository.findAll(spec, pageable).getContent();
     }
 
@@ -109,7 +120,12 @@ public class MetricSeriesService {
                     }
                     return cb.and(ps.toArray(Predicate[]::new));
                 };
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "id.metricDate"));
+        Pageable pageable =
+                PageRequest.of(
+                        page,
+                        size,
+                        Sort.by(Sort.Direction.DESC, "id.metricDate")
+                                .and(Sort.by(Sort.Direction.DESC, "ts")));
         return metricPointRepository.findAll(spec, pageable).getContent();
     }
 }
