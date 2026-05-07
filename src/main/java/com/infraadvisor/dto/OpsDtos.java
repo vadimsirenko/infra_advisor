@@ -26,7 +26,8 @@ public final class OpsDtos {
             String description,
             int priority,
             boolean enabled,
-            String methodologyCode) {}
+            String methodologyCode,
+            List<String> tags) {}
 
     /** Создание правила (POST): обязательны имя, тип инфры и статус результата. */
     public record RecommendationRuleCreateRequest(
@@ -112,6 +113,10 @@ public final class OpsDtos {
     }
 
     public static RecommendationRuleRow fromRule(RecommendationRule r) {
+        return fromRule(r, List.of());
+    }
+
+    public static RecommendationRuleRow fromRule(RecommendationRule r, List<String> tags) {
         return new RecommendationRuleRow(
                 r.getId(),
                 r.getName(),
@@ -121,7 +126,8 @@ public final class OpsDtos {
                 r.getDescription(),
                 r.getPriority() != null ? r.getPriority() : 100,
                 Boolean.TRUE.equals(r.getEnabled()),
-                r.getMethodologyCode());
+                r.getMethodologyCode(),
+                tags != null ? tags : List.of());
     }
 
     /** Одна строка журнала {@code collector_run_log} для UI/мониторинга. */

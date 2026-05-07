@@ -56,6 +56,12 @@ public class ServiceCollectInitService {
                 FROM metric_catalog mc
                 WHERE mc.handler_type = ?
                   AND mc.infra_type = ?
+                  AND EXISTS (
+                    SELECT 1
+                    FROM metric_catalog_tag mct
+                    JOIN container_tag ct ON ct.tag_id = mct.tag_id
+                    WHERE mct.metric_id = mc.id AND ct.container_id = ?
+                  )
                   AND NOT EXISTS (
                     SELECT 1
                     FROM container_collect_config x
@@ -65,6 +71,7 @@ public class ServiceCollectInitService {
                 serviceId,
                 handler,
                 infra,
+                serviceId,
                 serviceId);
     }
 
@@ -86,6 +93,12 @@ public class ServiceCollectInitService {
                 LEFT JOIN container_collect_config cc
                        ON cc.metric_id = mc.id AND cc.container_id = ?
                 WHERE (? IS NULL OR mc.infra_type = ?)
+                  AND EXISTS (
+                    SELECT 1
+                    FROM metric_catalog_tag mct
+                    JOIN container_tag ct ON ct.tag_id = mct.tag_id
+                    WHERE mct.metric_id = mc.id AND ct.container_id = ?
+                  )
                 ORDER BY mc.name
                 """;
         boolean pod =
@@ -113,6 +126,7 @@ public class ServiceCollectInitService {
                                 (Integer) rs.getObject("interval_sec")),
                 serviceId,
                 filter,
-                filter);
+                filter,
+                serviceId);
     }
 }

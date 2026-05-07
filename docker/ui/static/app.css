@@ -458,6 +458,202 @@ body {
   gap: 12px;
   margin-bottom: 16px;
 }
+
+/* ── Config / Тэги ───────────────────────────────────────────────────── */
+.tags-split {
+  display: grid;
+  grid-template-columns: 1fr 5fr;
+  gap: 16px;
+}
+@media (max-width: 980px) {
+  .tags-split { grid-template-columns: 1fr; }
+}
+.tags-pane { overflow: hidden; }
+.tags-pane__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  background: linear-gradient(180deg, rgba(212, 232, 252, 0.35) 0%, #fff 55%);
+}
+.tags-pane__head--right .btn { white-space: nowrap; }
+.tags-pane__body { padding: 12px 12px 14px; }
+.tags-filter {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.tags-filter__input { flex: 1; }
+.tags-list { display: flex; flex-direction: column; gap: 6px; }
+.tags-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+  cursor: pointer;
+}
+.tags-row:hover { border-color: rgba(40, 99, 206, 0.22); box-shadow: 0 10px 26px rgba(15, 23, 42, 0.07); }
+.tags-row--active { border-color: rgba(40, 99, 206, 0.55); box-shadow: 0 10px 26px rgba(40, 99, 206, 0.12); }
+.tags-row__main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tags-row__name { font-size: 13px; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Старые tag-chip убрали: теперь тэги тоже на базе .chip */
+
+.tags-links { display: flex; flex-direction: column; gap: 14px; }
+.tags-links__block { padding: 10px 10px; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 12px; background: #ffffff; }
+.tags-links__summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #0a3460;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(40, 99, 206, 0.16);
+  background: linear-gradient(135deg, rgba(40, 99, 206, 0.12), rgba(239, 246, 255, 1));
+}
+.tags-links__summary-left { flex: 1; }
+.tags-links__summary-right {
+  font-weight: 900;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(40, 99, 206, 0.18);
+  background: rgba(255, 255, 255, 0.75);
+  color: rgba(10, 52, 96, 0.9);
+  min-width: 46px;
+  text-align: center;
+}
+.tags-links__summary::-webkit-details-marker { display: none; }
+.tags-links__summary::after {
+  content: '▾';
+  color: rgba(10, 52, 96, 0.75);
+  font-weight: 900;
+}
+details[open] > .tags-links__summary::after { content: '▴'; }
+
+.chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chips-wrap--tags { gap: 10px; }
+.chip {
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #fff;
+  color: #0f172a;
+  border-radius: 999px;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
+  transition: transform 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out), border-color 0.16s var(--ease-out);
+}
+.chip:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.09);
+  border-color: rgba(40, 99, 206, 0.25);
+}
+.chip:disabled { opacity: 0.6; cursor: not-allowed; transform: none; box-shadow: none; }
+.chip__txt { font-size: 12px; font-weight: 700; letter-spacing: 0.01em; }
+/* Крестик без красного: нейтральный "системный" */
+.chip__x {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+
+/* Кнопка-крестик внутри тэга слева (чтобы не был вложенный <button> с дефолтным стилем) */
+.chip__xbtn {
+  all: unset;
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+.chip__xbtn:disabled { opacity: 0.35; cursor: not-allowed; }
+.chip__xbtn:hover:not(:disabled) { background: rgba(15, 23, 42, 0.14); color: #0f172a; }
+
+/* Обёртка тэга: кликабельна только левая часть, не весь чип */
+.chip--tagwrap { padding: 0; gap: 6px; }
+.chip__select {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 999px;
+}
+.chip__select:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Цвета по типам */
+.chip--service { border-color: rgba(34, 197, 94, 0.22); background: linear-gradient(135deg, rgba(34, 197, 94, 0.10), rgba(240, 253, 244, 1)); }
+.chip--okd     { border-color: rgba(59, 130, 246, 0.22); background: linear-gradient(135deg, rgba(59, 130, 246, 0.10), rgba(239, 246, 255, 1)); }
+.chip--vm      { border-color: rgba(168, 85, 247, 0.22); background: linear-gradient(135deg, rgba(168, 85, 247, 0.10), rgba(250, 245, 255, 1)); }
+.chip--metric  { border-color: rgba(245, 158, 11, 0.22); background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(255, 251, 235, 1)); }
+.chip--rule    { border-color: rgba(20, 184, 166, 0.22); background: linear-gradient(135deg, rgba(20, 184, 166, 0.10), rgba(240, 253, 250, 1)); }
+
+/* Тэги слева */
+.chip--tag     { border-color: rgba(40, 99, 206, 0.18); background: linear-gradient(135deg, rgba(40, 99, 206, 0.10), rgba(239, 246, 255, 1)); }
+.chip--active  {
+  border-color: rgba(40, 99, 206, 0.85);
+  box-shadow: 0 16px 42px rgba(40, 99, 206, 0.24);
+  transform: translateY(-1px);
+}
+.chip--active .chip__select { font-weight: 900; }
+
+/* Левый список тэгов: сделать компактнее и аккуратнее */
+.chip--tagwrap {
+  padding: 0;
+  gap: 6px;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.05);
+}
+.chip--tagwrap:hover { border-color: rgba(40, 99, 206, 0.26); }
+.chip--tagwrap .chip__select { padding: 7px 12px; }
+.chip--tagwrap .chip__txt { font-weight: 800; letter-spacing: 0.015em; }
+.chip--tagwrap .chip__xbtn { margin-right: 6px; }
+.tags-links__group { margin-top: 10px; }
+.tags-links__group-title { font-size: 11px; font-weight: 600; color: #475569; margin: 8px 0 6px; }
+.tags-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f8fafc;
+  margin-bottom: 6px;
+}
+.tags-link-row__main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tags-link-row__txt { font-size: 12px; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .config-page-head__title {
   margin-bottom: 0;
 }
@@ -482,6 +678,158 @@ body {
 @keyframes spin { to { transform: rotate(360deg); } }
 .mt-16 { margin-top: 16px; }
 .mb-16 { margin-bottom: 16px; }
+.mt-6 { margin-top: 6px; }
+
+/* ── "Семечки" тэгов (чипсы + подсказки) ─────────────────────────────────── */
+.seedline{
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.seed{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.3;
+  border: 1px solid rgba(148, 163, 184, .65);
+  background: linear-gradient(180deg, rgba(248, 250, 252, .95), rgba(241, 245, 249, .95));
+  color: #0f172a;
+}
+.seed--view,
+.seed--tag{
+  /* Одинаковый вид семечек везде */
+  border-color: rgba(203, 213, 225, .95);
+  background: linear-gradient(180deg, rgba(248, 250, 252, .98), rgba(241, 245, 249, .98));
+  color: #334155;
+}
+.seed--tag{
+  box-shadow: 0 1px 0 rgba(15, 23, 42, .04);
+}
+.seed__text{ white-space: nowrap; }
+.seed__x{
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  color: #64748b;
+  padding: 0 2px;
+  border-radius: 6px;
+}
+.seed__x:hover{
+  color: #0f172a;
+  background: rgba(148, 163, 184, .18);
+}
+
+.seedbox{
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(203, 213, 225, .9);
+  background: rgba(255, 255, 255, .9);
+}
+/* OKD: редактор тэгов в отдельной строке таблицы — на всю ширину */
+.seedbox--table-full {
+  width: 100%;
+  box-sizing: border-box;
+}
+/* Единый «кремовый» фон панелей редактирования тэгов (каталог, OKD, ВМ, сервисы, правила) */
+.panel-edit-surface {
+  padding: 8px 14px;
+  background: #fffef7;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: top;
+  box-sizing: border-box;
+}
+/*
+ * Склеиваем верхнюю строку со строкой тэгов только у «коротких» ячеек (без rowspan).
+ * Ячейки с rowspan=2 тянутся до низа блока — у них остаётся border-bottom из .data-table td,
+ * и линия между объектами идёт по всей ширине таблицы.
+ */
+.data-table tr.main-row--joined-tags > td:not([rowspan="2"]) {
+  border-bottom: none;
+}
+/* Тэги в режиме просмотра — две колонки (вторая строка таблицы); остальные ячейки — rowspan с верхней строкой */
+.tags-view-row td.tags-view-cell {
+  padding: 6px 14px 8px;
+  background: #fff;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+.tags-view-row .seedline {
+  margin-top: 0;
+}
+/* Длинные поля верхней строки «тянутся» вниз вместе с rowspan; кнопки в колонке действий по центру */
+tr.main-row--joined-tags > td[rowspan="2"] {
+  vertical-align: top;
+}
+tr.main-row--joined-tags > td.row-actions[rowspan="2"] {
+  vertical-align: middle;
+}
+/* Блок тэгов в форме правила: без отдельной рамки и линии сверху (отступ без черты) */
+.panel-edit-surface.panel-edit-surface--rules {
+  margin-top: 8px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-bottom: none;
+}
+.seedline--table-full {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.seedbox__input{
+  border: none;
+  outline: none;
+  min-width: 160px;
+  flex: 1;
+  padding: 4px 6px;
+  font-size: 13px;
+  background: transparent;
+}
+.seedbox__suggest{
+  position: absolute;
+  left: 0;
+  top: 100%;
+  margin-top: 6px;
+  width: min(520px, 100%);
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, .55);
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .12);
+  z-index: 20;
+  padding: 6px;
+}
+.seedbox__suggest-item{
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #0f172a;
+}
+.seedbox__suggest-item:hover{
+  background: rgba(14, 165, 233, .10);
+}
+.tagpick-hint{
+  margin-top: 6px;
+  font-size: 12px;
+  color: #64748b;
+}
 
 /* ── Card ────────────────────────────────────────────────────────────── */
 .card {
@@ -682,6 +1030,56 @@ body {
 }
 .data-table td { padding: 8px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
 .data-table tr:last-child td { border-bottom: none; }
+
+/* Каталог метрик: не даём колонке «Описание» вытеснять кнопки; тэги редактируются строкой на всю ширину */
+.catalog-table-wrap {
+  overflow-x: auto;
+}
+.catalog-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.catalog-table thead th:nth-child(1) { width: 40px; }
+.catalog-table thead th:nth-child(2) { width: 9%; }
+.catalog-table thead th:nth-child(3) { width: 11%; }
+.catalog-table thead th:nth-child(4) { width: 8%; }
+.catalog-table thead th:nth-child(5) { width: 7%; }
+.catalog-table thead th:nth-child(6) { width: 8%; }
+.catalog-table thead th:nth-child(7) { width: 8%; }
+.catalog-table thead th:nth-child(8) { width: 9%; }
+.catalog-table thead th:nth-child(9) { width: auto; }
+.catalog-table .catalog-th-actions,
+.catalog-table td.row-actions {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  box-sizing: border-box;
+  vertical-align: top;
+}
+.catalog-table td.row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+/* Описание и прочие «длинные» ячейки с rowspan=2 — перенос по ширине и по высоте на строку с тэгами */
+.catalog-table .catalog-td-desc {
+  vertical-align: top;
+  overflow: visible;
+}
+.catalog-table .catalog-desc-view {
+  display: block;
+  max-width: 100%;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-wrap: break-word;
+}
+.catalog-table tr.main-row--joined-tags > td[rowspan="2"]:not(.row-actions) {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-wrap: break-word;
+}
 .clickable-row { cursor: pointer; }
 .clickable-row:hover td { background: var(--brand-sapphire-10); }
 .empty-cell { text-align: center; padding: 32px; color: #94a3b8; }
@@ -708,7 +1106,7 @@ body {
                background: #e0f2fe; color: #0369a1; font-size: 11px; font-weight: 500; }
 
 /* ── Row edit ────────────────────────────────────────────────────────── */
-.row-edit td { background: #fffde7 !important; padding: 6px 8px; }
+.row-edit td { background: #fffef7 !important; padding: 8px 14px; }
 .row-default td { background: #fafafa; }
 .row-override td { background: var(--brand-sapphire-10); }
 
@@ -1395,6 +1793,10 @@ canvas { padding: 12px 16px 8px; display: block; }
 
 /* ── Service metrics panel ───────────────────────────────────────────────── */
 .metrics-panel-row > td { padding: 0; border-top: none; }
+/* Редактор тэгов контейнера: тот же класс строки, но ячейка — panel-edit-surface (нужны отступы) */
+.metrics-panel-row > td.panel-edit-surface {
+  padding: 8px 14px;
+}
 
 .metrics-panel {
   border-top: 2px solid var(--accent-deep);
@@ -1589,10 +1991,18 @@ canvas { padding: 12px 16px 8px; display: block; }
 }
 .rule-inline-edit-row td { padding: 0 !important; }
 .rule-edit-card {
-  padding: 16px; border-top: 2px solid var(--accent);
+  padding: 16px;
+  background: #fffef7;
+  border: 1px solid #f1f5f9;
+  border-top: 2px solid rgba(40, 99, 206, 0.35);
+  border-radius: var(--radius-md);
 }
 .rule-edit-card--inline {
-  background: #fffbeb; border-top: none; border-bottom: 2px solid var(--accent);
+  background: #fffef7;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  border-radius: 0;
+  padding: 12px 14px 14px;
 }
 .rule-edit-grid {
   display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;

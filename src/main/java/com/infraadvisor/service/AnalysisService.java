@@ -81,6 +81,7 @@ public class AnalysisService {
     private final ProductRepository productRepository;
     private final OkdEntityRepository okdEntityRepository;
     private final VirtualMachineEntityRepository virtualMachineEntityRepository;
+    private final TagLinkService tagLinkService;
 
     public AnalysisService(
             MonitoredServiceRepository monitoredServiceRepository,
@@ -92,7 +93,8 @@ public class AnalysisService {
             VmRuleContextEnricher vmRuleContextEnricher,
             ProductRepository productRepository,
             OkdEntityRepository okdEntityRepository,
-            VirtualMachineEntityRepository virtualMachineEntityRepository) {
+            VirtualMachineEntityRepository virtualMachineEntityRepository,
+            TagLinkService tagLinkService) {
         this.monitoredServiceRepository = monitoredServiceRepository;
         this.recommendationRuleRepository = recommendationRuleRepository;
         this.ruleThresholdRepository = ruleThresholdRepository;
@@ -103,6 +105,7 @@ public class AnalysisService {
         this.productRepository = productRepository;
         this.okdEntityRepository = okdEntityRepository;
         this.virtualMachineEntityRepository = virtualMachineEntityRepository;
+        this.tagLinkService = tagLinkService;
     }
 
     private record CollectTargetAnalysis(
@@ -160,6 +163,10 @@ public class AnalysisService {
         }
 
         List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
+        Map<Integer, Set<String>> ruleTagsById = new HashMap<>();
+        for (RecommendationRule r : rules) {
+            ruleTagsById.put(r.getId(), new HashSet<>(tagLinkService.ruleTags(r.getId())));
+        }
         Map<String, Double> thresholds = loadThresholdContext();
         // Окна правил v2 считаем по "суткам" метрики (metric_date). Чтобы не ловить сдвиги на границе дня,
         // фиксируем трактовку суток как UTC (как и в агрегациях VM/OKD по metric_date).
@@ -184,6 +191,7 @@ public class AnalysisService {
                     (req.infraType() != null && !req.infraType().isBlank())
                             ? req.infraType()
                             : inferredInfraByServiceId.get(svc.getId());
+            Set<String> svcTags = new HashSet<>(tagLinkService.containerTags(svc.getId()));
 
             for (RecommendationRule rule : rules) {
                 if (rule.getFormula() == null || rule.getFormula().isBlank()) {
@@ -193,6 +201,9 @@ public class AnalysisService {
                     continue;
                 }
                 if (!ruleInfraMatchesService(rule.getInfraType(), svcInfra)) {
+                    continue;
+                }
+                if (!tagsIntersect(svcTags, ruleTagsById.getOrDefault(rule.getId(), Set.of()))) {
                     continue;
                 }
                 String preparedFormula = prepareWindowVars(rule.getFormula());
@@ -549,10 +560,19 @@ public class AnalysisService {
         // См. комментарий выше: окна по суткам считаем в UTC.
         LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
         List<RecommendationRule> allRules = recommendationRuleRepository.findEnabledWithFormula();
+        Map<Integer, Set<String>> ruleTagsById = new HashMap<>();
+        for (RecommendationRule r : allRules) {
+            ruleTagsById.put(r.getId(), new HashSet<>(tagLinkService.ruleTags(r.getId())));
+        }
+        Set<String> resourceTags =
+                InfraTypeCodes.OKD.equals(infra)
+                        ? new HashSet<>(tagLinkService.okdTags(okdId != null ? okdId : -1))
+                        : new HashSet<>(tagLinkService.vmTags(vmId != null ? vmId : -1));
         List<RecommendationRule> rules =
                 allRules.stream()
                         .filter(r -> r.getFormula() != null && !r.getFormula().isBlank())
                         .filter(r -> ruleInfraMatchesService(r.getInfraType(), infra))
+                        .filter(r -> tagsIntersect(resourceTags, ruleTagsById.getOrDefault(r.getId(), Set.of())))
                         .toList();
         Map<String, WindowValue> wctx =
                 windowAggregationLoader.loadForCollectTarget(endDay, ctId, infra, collectWindowReqs(rules));
@@ -593,6 +613,18 @@ public class AnalysisService {
             recs = applyVmGateBlocking(recs);
         }
         return new CollectTargetAnalysis(infra, okdId, vmId, ctId, ctx, recs, loadScore);
+    }
+
+    static boolean tagsIntersect(Set<String> a, Set<String> b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        for (String x : a) {
+            if (b.contains(x)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static double round6(double v) {

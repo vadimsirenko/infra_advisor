@@ -21,9 +21,11 @@ import com.infraadvisor.repository.ProductEnvironmentRepository;
 import com.infraadvisor.repository.ProductRepository;
 import com.infraadvisor.service.InfraMutationService;
 import com.infraadvisor.service.OkdVmMetricCollectService;
+import com.infraadvisor.service.TagLinkService;
 import com.infraadvisor.util.RequestParamInt;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.Collections;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -56,6 +58,7 @@ public class OkdWebController {
     private final OkdVmMetricCollectService okdVmMetricCollectService;
     private final MetricCatalogRepository metricCatalogRepository;
     private final JdbcTemplate jdbc;
+    private final TagLinkService tagLinkService;
 
     @Operation(summary = "Список OKD")
     @OpenApiDoc.Ok200
@@ -67,7 +70,9 @@ public class OkdWebController {
             @RequestParam(required = false, name = "environment_id") String environmentIdSnake) {
         Integer pid = RequestParamInt.optionalInt(productId, productIdSnake);
         Integer eid = RequestParamInt.optionalInt(environmentId, environmentIdSnake);
-        return okdEntityRepository.listForFilters(pid, eid).stream().map(OkdWebController::okdListRowToDto).toList();
+        return okdEntityRepository.listForFilters(pid, eid).stream()
+                .map(this::okdListRowToDto)
+                .toList();
     }
 
     /**
@@ -99,7 +104,9 @@ public class OkdWebController {
         if (okd == null) {
             throw new IllegalStateException("OKD не сохранён");
         }
-        return new OkdRow(okd.getId(), okd.getNamespace(), saved.getId(), pid, eid);
+        // По умолчанию у OKD должен быть хотя бы один тэг.
+        tagLinkService.setOkdTags(okd.getId(), List.of("okd"));
+        return new OkdRow(okd.getId(), okd.getNamespace(), saved.getId(), pid, eid, tagLinkService.okdTags(okd.getId()));
     }
 
     @Operation(summary = "Сменить namespace OKD")
@@ -196,8 +203,16 @@ public class OkdWebController {
                         });
     }
 
-    private static OkdRow okdListRowToDto(OkdEntityRepository.OkdListRow r) {
-        return new OkdRow(r.getId(), r.getNamespace(), r.getProductEnvironmentId(), r.getProductId(), r.getEnvironmentId());
+    private OkdRow okdListRowToDto(OkdEntityRepository.OkdListRow r) {
+        List<String> tags =
+                r.getId() != null ? tagLinkService.okdTags(r.getId()) : Collections.emptyList();
+        return new OkdRow(
+                r.getId(),
+                r.getNamespace(),
+                r.getProductEnvironmentId(),
+                r.getProductId(),
+                r.getEnvironmentId(),
+                tags);
     }
 }
 

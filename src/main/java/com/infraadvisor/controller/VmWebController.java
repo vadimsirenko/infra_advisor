@@ -6,6 +6,7 @@ import com.infraadvisor.dto.InfraDtos.VmRow;
 import com.infraadvisor.openapi.OpenApiDoc;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
 import com.infraadvisor.service.InfraMutationService;
+import com.infraadvisor.service.TagLinkService;
 import com.infraadvisor.util.RequestParamInt;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -34,6 +35,7 @@ public class VmWebController {
 
     private final VirtualMachineEntityRepository virtualMachineEntityRepository;
     private final InfraMutationService infraMutationService;
+    private final TagLinkService tagLinkService;
 
     @Operation(summary = "Список виртуальных машин")
     @OpenApiDoc.Ok200
@@ -45,17 +47,20 @@ public class VmWebController {
             @RequestParam(required = false, name = "environment_id") String environmentIdSnake) {
         Integer pid = RequestParamInt.optionalInt(productId, productIdSnake);
         Integer eid = RequestParamInt.optionalInt(environmentId, environmentIdSnake);
-        return virtualMachineEntityRepository.listForFilters(pid, eid).stream().map(VmWebController::vmListRowToDto).toList();
+        return virtualMachineEntityRepository.listForFilters(pid, eid).stream()
+                .map(this::vmListRowToDto)
+                .toList();
     }
 
-    private static VmRow vmListRowToDto(VirtualMachineEntityRepository.VmListRow r) {
+    private VmRow vmListRowToDto(VirtualMachineEntityRepository.VmListRow r) {
         return new VmRow(
                 r.getId(),
                 r.getHostName(),
                 r.getIp(),
                 r.getProductEnvironmentId(),
                 r.getProductId(),
-                r.getEnvironmentId());
+                r.getEnvironmentId(),
+                tagLinkService.vmTags(r.getId()));
     }
 
     @Operation(summary = "Создать виртуальную машину в PEC")

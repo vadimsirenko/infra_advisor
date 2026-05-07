@@ -35,7 +35,7 @@ public final class InfraMapping {
     /**
      * Тип {@code okd_container} в каталоге относится к pod/контейнеру и привязке контейнера к OKD.
      * Если сервиса нет ({@code serviceId == null}) или нет строки {@code okd_pod} — для выборки
-     * метрик используется тип {@code okd}. Для контекста только OKD-кластера — то же; для ВМ
+     * метрик используется тип {@code docker}. Для контекста только OKD-кластера — то же; для ВМ
      * при запросе {@code okd_container} подставляется {@code vm}.
      */
     public static String resolveCatalogInfraType(
@@ -45,7 +45,8 @@ public final class InfraMapping {
             MetricCatalogTarget target) {
         String def =
                 switch (target) {
-                    case SERVICE -> serviceLinkedToOkdPod ? "okd_container" : "okd";
+                    // Для контейнера вне OKD (нет okd_pod) считаем, что это docker-контейнер.
+                    case SERVICE -> serviceLinkedToOkdPod ? "okd_container" : "docker";
                     case OKD_CLUSTER -> "okd";
                     case VIRTUAL_MACHINE -> "vm";
                 };
@@ -59,7 +60,7 @@ public final class InfraMapping {
         }
         return switch (target) {
             case SERVICE ->
-                    serviceId != null && serviceLinkedToOkdPod ? "okd_container" : "okd";
+                    serviceId != null && serviceLinkedToOkdPod ? "okd_container" : "docker";
             case OKD_CLUSTER -> "okd";
             case VIRTUAL_MACHINE -> "vm";
         };

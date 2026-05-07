@@ -6,6 +6,7 @@ import com.infraadvisor.dto.InfraDtos.MetricCatalogBody;
 import com.infraadvisor.dto.InfraDtos.MetricCatalogRow;
 import com.infraadvisor.exception.NotFoundException;
 import com.infraadvisor.openapi.OpenApiDoc;
+import com.infraadvisor.service.TagLinkService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
@@ -33,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class MetricCatalogWebController {
 
     private final com.infraadvisor.repository.MetricCatalogRepository metricCatalogRepository;
+    private final TagLinkService tagLinkService;
 
     @Operation(summary = "Список метрик каталога")
     @OpenApiDoc.ListWithLimit
@@ -45,7 +47,7 @@ public class MetricCatalogWebController {
                 .findAll(PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, "id")))
                 .getContent()
                 .stream()
-                .map(InfraDtos::fromCatalog)
+                .map(m -> InfraDtos.fromCatalog(m, tagLinkService.metricTags(m.getId())))
                 .collect(Collectors.toList());
     }
 
@@ -53,7 +55,8 @@ public class MetricCatalogWebController {
     @OpenApiDoc.GetById
     @GetMapping("/metric-catalog/{id}")
     public MetricCatalogRow getCatalog(@PathVariable int id) {
-        return InfraDtos.fromCatalog(metricCatalogRepository.findById(id).orElseThrow(() -> new NotFoundException("metric")));
+        MetricCatalog m = metricCatalogRepository.findById(id).orElseThrow(() -> new NotFoundException("metric"));
+        return InfraDtos.fromCatalog(m, tagLinkService.metricTags(m.getId()));
     }
 
     @Operation(summary = "Создать запись в каталоге метрик")
@@ -61,7 +64,8 @@ public class MetricCatalogWebController {
     @PostMapping("/metric-catalog")
     public MetricCatalogRow createCatalog(@RequestBody MetricCatalogBody body) {
         MetricCatalog m = newCatalogFromCatalogBody(body);
-        return InfraDtos.fromCatalog(metricCatalogRepository.save(m));
+        MetricCatalog saved = metricCatalogRepository.save(m);
+        return InfraDtos.fromCatalog(saved, tagLinkService.metricTags(saved.getId()));
     }
 
     @Operation(summary = "Обновить метрику каталога")
@@ -70,7 +74,8 @@ public class MetricCatalogWebController {
     public MetricCatalogRow updateCatalog(@PathVariable int id, @RequestBody MetricCatalogBody patch) {
         MetricCatalog ex = metricCatalogRepository.findById(id).orElseThrow(() -> new NotFoundException("metric"));
         mergeCatalogPut(ex, patch);
-        return InfraDtos.fromCatalog(metricCatalogRepository.save(ex));
+        MetricCatalog saved = metricCatalogRepository.save(ex);
+        return InfraDtos.fromCatalog(saved, tagLinkService.metricTags(saved.getId()));
     }
 
     @Operation(summary = "Удалить метрику из каталога")

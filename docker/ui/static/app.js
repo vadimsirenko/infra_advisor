@@ -2219,6 +2219,7 @@ function pageConfig() {
       { id: 'rules',     label: 'Правила рекомендаций' },
       { id: 'thresholds',label: 'Пороги'                },
       { id: 'dicts',     label: 'Справочники'           },
+      { id: 'tags',      label: 'Тэги'                  },
     ],
     products: [], envs: [], services: [], okdRows: [], vmRows: [], catalog: [], rules: [], thresholds: [],
     productEnvConfigs: [],
@@ -2228,6 +2229,8 @@ function pageConfig() {
     /** Вкладка «Сервисы»: уточнение редактирования при дублях id (контекст PEC) */
     editingServiceKey: null,
     expandedSvcKey: null,
+    editingSvcTagKey: null,
+    serviceEditTags: [],
     expandedProductId: null,
     productEnvDraft: {},
     savingEnvs: false,
@@ -2250,9 +2253,11 @@ function pageConfig() {
     okdFilterEnv: '',
     editingOkdId: null,
     okdEditNamespace: '',
+    okdEditTags: [],
     /** OKD: форма создания записи OKD */
     showNewOkdForm: false,
     newOkdForm: { product_id: '', environment_id: '', namespace: '' },
+    newOkdFormTags: [],
     okdCreateErrFields: {},
     expandedOkdId: null,
     okdMetrics: {},
@@ -2262,9 +2267,11 @@ function pageConfig() {
     vmFilterEnv: '',
     showNewVmForm: false,
     newVmForm: { product_id: '', environment_id: '', host_name: '', ip: '' },
+    newVmFormTags: [],
     vmCreateErrFields: {},
     editingVmId: null,
     vmEditForm: { host_name: '', ip: '' },
+    vmEditTags: [],
     expandedVmId: null,
     vmMetrics: {},
     togglingVmMetric: null,
@@ -2292,6 +2299,160 @@ function pageConfig() {
     thrFilter: '',
     thrDraft: {},
     savingThrCode: '',
+
+    // Вкладка «Тэги»
+    tags: [],
+    tagFilter: '',
+    selectedTagId: null,
+    tagsBusy: false,
+    unlinkAllBusy: false,
+
+    // ── Выбор тэгов (чипсы + подсказки) ──────────────────────────────────────
+    tagPickInput: '',
+    tagPickOpen: false,
+    tagPickFor: 'form', // 'form' | 'okd_new' | 'okd_edit' | 'vm_new' | 'vm_edit' | 'service_edit'
+
+    openTagPicker(kind) {
+      // Важно: НЕ очищаем поле при каждом вводе, иначе печатать невозможно.
+      // Очищаем только при переключении "контекста" (какой объект редактируем).
+      const next = kind || 'form';
+      if (this.tagPickFor !== next) {
+        this.tagPickInput = '';
+      }
+      this.tagPickFor = next;
+      this.tagPickOpen = true;
+    },
+    closeTagPicker() {
+      this.tagPickOpen = false;
+      this.tagPickInput = '';
+    },
+    normalizeTagCodeLoose(raw) {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      return s
+        .replace(/\s+/g, '_')
+        .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    },
+    _tagPickListRef(kind) {
+      if (kind === 'okd_new') return this.newOkdFormTags;
+      if (kind === 'okd_edit') return this.okdEditTags;
+      if (kind === 'vm_new') return this.newVmFormTags;
+      if (kind === 'vm_edit') return this.vmEditTags;
+      if (kind === 'service_edit') return this.serviceEditTags;
+      return this.form.tags;
+    },
+    get tagPickSelected() {
+      const xs = this._tagPickListRef(this.tagPickFor);
+      return Array.isArray(xs) ? xs : [];
+    },
+    get tagPickSuggestions() {
+      const q = String(this.tagPickInput || '').trim().toLowerCase();
+      if (q.length < 2) return [];
+      const sel = new Set((this.tagPickSelected || []).map(x => String(x)));
+      return (this.tags || [])
+        .map(t => t?.code)
+        .filter(Boolean)
+        .filter(code => !sel.has(String(code)))
+        .filter(code => String(code).toLowerCase().includes(q))
+        .slice(0, 20);
+    },
+    addTagToPicker(code) {
+      const c = this.normalizeTagCodeLoose(code);
+      if (!c) return;
+      // Разрешаем добавлять только тэги, которые уже есть в справочнике.
+      // Иначе пользователи легко "сохраняют кусок слова" и потом объект не сохранить на бэке.
+      const exists = (this.tags || []).some(t => String(t?.code || '').toLowerCase() === c);
+      if (!exists) {
+        appToast('Выберите тэг из подсказок (нельзя сохранять "кусок" текста).', { variant: 'warn' });
+        return;
+      }
+      const cur = this.tagPickSelected;
+      if (cur.includes(c)) return;
+      const next = [...cur, c];
+      if (this.tagPickFor === 'okd_new') this.newOkdFormTags = next;
+      else if (this.tagPickFor === 'okd_edit') this.okdEditTags = next;
+      else if (this.tagPickFor === 'vm_new') this.newVmFormTags = next;
+      else if (this.tagPickFor === 'vm_edit') this.vmEditTags = next;
+      else if (this.tagPickFor === 'service_edit') this.serviceEditTags = next;
+      else this.form.tags = next;
+      this.tagPickInput = '';
+      this.tagPickOpen = true;
+    },
+    removeTagFromPicker(code) {
+      const c = String(code || '');
+      const cur = this.tagPickSelected;
+      const next = cur.filter(x => String(x) !== c);
+      if (this.tagPickFor === 'okd_new') this.newOkdFormTags = next;
+      else if (this.tagPickFor === 'okd_edit') this.okdEditTags = next;
+      else if (this.tagPickFor === 'vm_new') this.newVmFormTags = next;
+      else if (this.tagPickFor === 'vm_edit') this.vmEditTags = next;
+      else if (this.tagPickFor === 'service_edit') this.serviceEditTags = next;
+      else this.form.tags = next;
+    },
+
+    get filteredTags() {
+      const q = String(this.tagFilter || '').trim().toLowerCase();
+      if (!q) return (this.tags || []).slice().sort((a, b) => String(a.code||'').localeCompare(String(b.code||'')));
+      return (this.tags || [])
+        .filter(t =>
+          (t.code && String(t.code).toLowerCase().includes(q))
+        )
+        .sort((a, b) => String(a.code||'').localeCompare(String(b.code||'')));
+    },
+
+    get selectedTag() {
+      const id = this.selectedTagId;
+      if (id == null) return null;
+      return (this.tags || []).find(t => Number(t.id) === Number(id)) || null;
+    },
+
+    tagUsage(tagCode) {
+      const code = String(tagCode || '').trim();
+      if (!code) return { vms: [], okd: [], services: [], metrics: [], rules: [] };
+      const has = (xs) => Array.isArray(xs) && xs.some(x => String(x) === code);
+      return {
+        vms: (this.vmRows || []).filter(v => has(v.tags)),
+        okd: (this.okdRows || []).filter(o => has(o.tags)),
+        services: (this.services || []).filter(s => has(s.tags)),
+        metrics: (this.catalog || []).filter(m => has(m.tags)),
+        rules: (this.rules || []).filter(r => has(r.tags)),
+      };
+    },
+
+    /** Для аккордеона: какая группа должна быть открыта первой (первая непустая). */
+    defaultOpenBlockForTag(tagCode) {
+      const u = this.tagUsage(tagCode);
+      if (u.services.length) return 'services';
+      if (u.okd.length) return 'okd';
+      if (u.vms.length) return 'vms';
+      if (u.metrics.length) return 'metrics';
+      if (u.rules.length) return 'rules';
+      return null;
+    },
+
+    tagIsDeletable(tag) {
+      if (!tag) return false;
+      const u = this.tagUsage(tag.code);
+      return !u.vms.length && !u.okd.length && !u.services.length && !u.metrics.length && !u.rules.length;
+    },
+
+    normalizeTagCode(raw) {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      // Нормализация «для чайников»:
+      // - пробелы → подчёркивание
+      // - разрешаем латиницу/кириллицу/цифры
+      // - остальные символы → подчёркивание
+      // Пример: "Rabbit MQ" → "rabbit_mq", "ОС Windows" → "ос_windows"
+      return s
+        .replace(/\s+/g, '_')
+        // Unicode letters/digits + "_" + "-"
+        .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    },
 
     get filteredRules() {
       const name   = this.ruleFilterName.trim().toLowerCase();
@@ -2411,6 +2572,30 @@ function pageConfig() {
       return svcContextKey(s);
     },
 
+    beginEditServiceTags(s) {
+      this.editingSvcTagKey = svcContextKey(s);
+      this.serviceEditTags = Array.isArray(s.tags) ? [...s.tags] : [];
+      this.err = '';
+    },
+    cancelEditServiceTags() {
+      this.editingSvcTagKey = null;
+      this.serviceEditTags = [];
+      this.closeTagPicker();
+    },
+    async saveServiceTags(s) {
+      this.err = '';
+      const key = svcContextKey(s);
+      if (this.editingSvcTagKey !== key) return;
+      try {
+        await put(`/service/${s.id}/tags`, { tag_codes: this.serviceEditTags || [] });
+        s.tags = [...(this.serviceEditTags || [])];
+        this.cancelEditServiceTags();
+        appToast('Тэги сохранены.', { variant: 'success' });
+      } catch (e) {
+        this.err = 'Не удалось сохранить тэги контейнера: ' + e.message;
+      }
+    },
+
     async saveNewOkd() {
       this.err = '';
       this.okdCreateErrFields = {};
@@ -2426,12 +2611,16 @@ function pageConfig() {
       }
       this.saving = true;
       try {
-        await post('/okd/', {
+        const created = await post('/okd/', {
           product_id: Number(pid),
           environment_id: Number(eid),
           namespace: ns,
         });
+        if (created && created.id && Array.isArray(this.newOkdFormTags) && this.newOkdFormTags.length) {
+          await put(`/okd/${created.id}/tags`, { tag_codes: this.newOkdFormTags });
+        }
         this.newOkdForm = { product_id: '', environment_id: '', namespace: '' };
+        this.newOkdFormTags = [];
         this.showNewOkdForm = false;
         await this.load();
       } catch (e) {
@@ -2447,11 +2636,13 @@ function pageConfig() {
       if (this.expandedOkdId === o.id) this.expandedOkdId = null;
       this.editingOkdId = o.id;
       this.okdEditNamespace = o.namespace || '';
+      this.okdEditTags = Array.isArray(o.tags) ? [...o.tags] : [];
       this.err = '';
     },
     cancelEditOkd() {
       this.editingOkdId = null;
       this.okdEditNamespace = '';
+      this.okdEditTags = [];
     },
     async saveOkdEdit(id) {
       this.err = '';
@@ -2463,6 +2654,7 @@ function pageConfig() {
       this.saving = true;
       try {
         await patch('/okd/' + id, { namespace: ns });
+        await put(`/okd/${id}/tags`, { tag_codes: this.okdEditTags });
         this.cancelEditOkd();
         await this.load();
       } catch (e) {
@@ -2511,13 +2703,17 @@ function pageConfig() {
       }
       this.saving = true;
       try {
-        await post('/virtual-machine/', {
+        const created = await post('/virtual-machine/', {
           product_id: Number(pid),
           environment_id: Number(eid),
           host_name: hn || null,
           ip: ip || null,
         });
+        if (created && created.id && Array.isArray(this.newVmFormTags) && this.newVmFormTags.length) {
+          await put(`/virtual-machine/${created.id}/tags`, { tag_codes: this.newVmFormTags });
+        }
         this.newVmForm = { product_id: '', environment_id: '', host_name: '', ip: '' };
+        this.newVmFormTags = [];
         this.showNewVmForm = false;
         await this.load();
       } catch (e) {
@@ -2529,11 +2725,13 @@ function pageConfig() {
       if (this.expandedVmId === v.id) this.expandedVmId = null;
       this.editingVmId = v.id;
       this.vmEditForm = { host_name: v.host_name || '', ip: v.ip || '' };
+      this.vmEditTags = Array.isArray(v.tags) ? [...v.tags] : [];
       this.err = '';
     },
     cancelEditVm() {
       this.editingVmId = null;
       this.vmEditForm = { host_name: '', ip: '' };
+      this.vmEditTags = [];
     },
     async saveVmEdit(id) {
       this.err = '';
@@ -2546,6 +2744,7 @@ function pageConfig() {
       this.saving = true;
       try {
         await patch('/virtual-machine/' + id, { host_name: hn || null, ip: ip || null });
+        await put(`/virtual-machine/${id}/tags`, { tag_codes: this.vmEditTags });
         this.cancelEditVm();
         await this.load();
       } catch (e) {
@@ -2715,7 +2914,7 @@ function pageConfig() {
       this.vmMetrics = {};
       this.svcMetrics = {};
       try {
-        const [p, e, s, okd, vm, c, r, thr, pec, dHandlers, dAgg, dInfra] = await Promise.all([
+        const [p, e, s, okd, vm, c, r, thr, pec, dHandlers, dAgg, dInfra, tags] = await Promise.all([
           get('/product/'), get('/environment/'), get('/service/'),
           get('/okd/'), get('/virtual-machine/'),
           get('/metric-catalog/'), get('/recommendation-rules/'),
@@ -2724,6 +2923,7 @@ function pageConfig() {
           get('/dict/handler-types'),
           get('/dict/aggregation-policies'),
           get('/dict/infra-types'),
+          get('/tags'),
         ]);
         this.products = p; this.envs = e; this.services = s;
         this.okdRows = okd; this.vmRows = vm;
@@ -2733,9 +2933,175 @@ function pageConfig() {
         this.dictHandlerTypes = dHandlers || [];
         this.dictAggregationPolicies = dAgg || [];
         this.dictInfraTypes = dInfra || [];
+        this.tags = Array.isArray(tags) ? tags : [];
       } catch (e) {
         console.error(e);
         this.err = 'Не удалось загрузить конфигурацию: ' + (e.message || String(e));
+      }
+    },
+
+    selectTag(t) {
+      if (!t) {
+        this.selectedTagId = null;
+        return;
+      }
+      this.selectedTagId = t.id;
+    },
+
+    async addTagFromFilter() {
+      const raw = String(this.tagFilter || '').trim();
+      if (!raw) return;
+      const code = this.normalizeTagCode(raw);
+      if (!code) return;
+      this.tagsBusy = true;
+      try {
+        const created = await post('/tags', { code });
+        this.tags = [...(this.tags || []), created];
+        this.tagFilter = '';
+        this.selectedTagId = created.id;
+        appToast('Тэг добавлен: ' + created.code, { variant: 'success' });
+      } catch (e) {
+        appToast('Не удалось добавить тэг: ' + e.message, { variant: 'error' });
+      }
+      this.tagsBusy = false;
+    },
+
+    async deleteTag(t) {
+      if (!t) return;
+      if (!this.tagIsDeletable(t)) {
+        appToast('Нельзя удалить: тэг привязан к объектам/метрикам/правилам.', { variant: 'error' });
+        return;
+      }
+      const ok = await appConfirmAsk({
+        title: 'Удалить тэг?',
+        message: `Тэг «${t.code}» будет удалён без возможности восстановления.\n\nПродолжить?`,
+        confirmLabel: 'Удалить',
+        cancelLabel: 'Отмена',
+        variant: 'danger',
+      });
+      if (!ok) return;
+      this.tagsBusy = true;
+      try {
+        await del('/tags/' + encodeURIComponent(t.id));
+        this.tags = (this.tags || []).filter(x => Number(x.id) !== Number(t.id));
+        if (Number(this.selectedTagId) === Number(t.id)) this.selectedTagId = null;
+        appToast('Тэг удалён: ' + t.code, { variant: 'success' });
+      } catch (e) {
+        appToast('Не удалось удалить тэг: ' + e.message, { variant: 'error' });
+      }
+      this.tagsBusy = false;
+    },
+
+    async unlinkTagFromItem(kind, item, tagCode) {
+      const code = String(tagCode || '').trim();
+      if (!item || !code) return;
+      const current = Array.isArray(item.tags) ? item.tags : [];
+      if (!current.includes(code)) return;
+      const next = current.filter(x => String(x) !== code);
+
+      // У объектов инфры должен быть хотя бы один тэг.
+      const infraObject = kind === 'vm' || kind === 'okd' || kind === 'service';
+      if (infraObject && next.length === 0) {
+        appToast('Нельзя отвязать последний тэг у объекта инфры.', { variant: 'error' });
+        return;
+      }
+
+      const labels = {
+        vm: 'VM',
+        okd: 'OKD',
+        service: 'Контейнер',
+        metric: 'Метрика',
+        rule: 'Правило',
+      };
+      const name =
+        kind === 'metric' ? (item.code || item.name || '') :
+        kind === 'rule' ? (item.name || '') :
+        (item.code || item.name || item.namespace || '');
+
+      const ok = await appConfirmAsk({
+        title: 'Отвязать тэг?',
+        message: `Отвязать тэг «${code}» от: ${labels[kind] || 'объекта'} «${name}»?\n\nЭто повлияет на подбор метрик и правил.`,
+        confirmLabel: 'Отвязать',
+        cancelLabel: 'Отмена',
+        variant: 'danger',
+      });
+      if (!ok) return;
+
+      this.tagsBusy = true;
+      try {
+        if (kind === 'vm') await put(`/virtual-machine/${item.id}/tags`, { tag_codes: next });
+        else if (kind === 'okd') await put(`/okd/${item.id}/tags`, { tag_codes: next });
+        else if (kind === 'service') await put(`/service/${item.id}/tags`, { tag_codes: next });
+        else if (kind === 'metric') await put(`/metric-catalog/${item.id}/tags`, { tag_codes: next });
+        else if (kind === 'rule') await put(`/recommendation-rules/${item.id}/tags`, { tag_codes: next });
+        item.tags = next;
+        appToast('Отвязано.', { variant: 'success' });
+      } catch (e) {
+        appToast('Не удалось отвязать: ' + e.message, { variant: 'error' });
+      }
+      this.tagsBusy = false;
+    },
+
+    async unlinkAllForSelectedTag() {
+      const t = this.selectedTag;
+      if (!t) return;
+      const code = t.code;
+      const u = this.tagUsage(code);
+      const total = u.vms.length + u.okd.length + u.services.length + u.metrics.length + u.rules.length;
+      if (!total) return;
+      const ok = await appConfirmAsk({
+        title: 'Отвязать все связи?',
+        message:
+          `Тэг «${code}» будет отвязан от всех связанных объектов/метрик/правил (${total} шт.).\n\n` +
+          `Внимание: это может изменить подбор метрик и правил.\n\nПродолжить?`,
+        confirmLabel: 'Отвязать всё',
+        cancelLabel: 'Отмена',
+        variant: 'danger',
+      });
+      if (!ok) return;
+
+      this.unlinkAllBusy = true;
+      try {
+        // Последовательно: проще и надёжнее (и не устраиваем DDOS на бэкенд).
+        const tasks = [];
+        for (const x of u.vms) tasks.push({ kind: 'vm', item: x });
+        for (const x of u.okd) tasks.push({ kind: 'okd', item: x });
+        for (const x of u.services) tasks.push({ kind: 'service', item: x });
+        for (const x of u.metrics) tasks.push({ kind: 'metric', item: x });
+        for (const x of u.rules) tasks.push({ kind: 'rule', item: x });
+
+        let okCount = 0;
+        let skipped = 0;
+        for (const task of tasks) {
+          const item = task.item;
+          const cur = Array.isArray(item.tags) ? item.tags : [];
+          if (!cur.includes(code)) continue;
+          const next = cur.filter(v => String(v) !== String(code));
+          const infraObject = task.kind === 'vm' || task.kind === 'okd' || task.kind === 'service';
+          if (infraObject && next.length === 0) {
+            skipped++;
+            continue;
+          }
+          try {
+            if (task.kind === 'vm') await put(`/virtual-machine/${item.id}/tags`, { tag_codes: next });
+            else if (task.kind === 'okd') await put(`/okd/${item.id}/tags`, { tag_codes: next });
+            else if (task.kind === 'service') await put(`/service/${item.id}/tags`, { tag_codes: next });
+            else if (task.kind === 'metric') await put(`/metric-catalog/${item.id}/tags`, { tag_codes: next });
+            else if (task.kind === 'rule') await put(`/recommendation-rules/${item.id}/tags`, { tag_codes: next });
+            item.tags = next;
+            okCount++;
+          } catch (_) {
+            // Ошибки не валим целиком; в конце покажем итог.
+            skipped++;
+          }
+        }
+        if (skipped) {
+          appToast(`Отвязано: ${okCount}. Пропущено/ошибки: ${skipped}.`, { variant: 'warn' });
+        } else {
+          appToast(`Отвязано: ${okCount}.`, { variant: 'success' });
+        }
+      } finally {
+        this.unlinkAllBusy = false;
       }
     },
 
@@ -2743,6 +3109,7 @@ function pageConfig() {
       this.editingId = 'new';
       this.editingServiceKey = null;
       this.form = { ...defaults };
+      this.form.tags = Array.isArray(defaults.tags) ? [...defaults.tags] : [];
       this.err = '';
       this.svcFieldErr = {};
     },
@@ -2763,12 +3130,14 @@ function pageConfig() {
             item.okd_pod_id != null && item.okd_pod_id !== ''
               ? String(item.okd_pod_id)
               : '',
+          tags: Array.isArray(item.tags) ? [...item.tags] : [],
         };
         this.editingServiceKey = svcContextKey(item);
       } else {
         this.editingServiceKey = null;
         this.form = { ...item };
       }
+      this.form.tags = Array.isArray(item.tags) ? [...item.tags] : (this.form.tags || []);
       this.err = '';
       this.svcFieldErr = {};
     },
@@ -2776,6 +3145,7 @@ function pageConfig() {
       this.editingId = null;
       this.editingServiceKey = null;
       this.form = {};
+      this.form.tags = [];
       this.svcFieldErr = {};
     },
 
@@ -2819,6 +3189,9 @@ function pageConfig() {
             if (oid != null && !Number.isNaN(oid)) {
               await post('/okd-pod/', { okd_id: oid, service_id: created.id });
             }
+            if (Array.isArray(this.form.tags) && this.form.tags.length) {
+              await put(`/service/${created.id}/tags`, { tag_codes: this.form.tags });
+            }
           } else {
             await put(ep + this.editingId, payload);
             const podId = this.form.okd_pod_id != null && this.form.okd_pod_id !== ''
@@ -2830,6 +3203,7 @@ function pageConfig() {
             if (podId != null && !Number.isNaN(podId) && newOid != null && !Number.isNaN(newOid)) {
               await patch('/okd-pod/' + podId, { okd_id: newOid });
             }
+            await put(`/service/${this.editingId}/tags`, { tag_codes: (this.form.tags || []) });
           }
           this.svcFieldErr = {};
           await this.load();
@@ -2867,6 +3241,13 @@ function pageConfig() {
         } else {
           item = await put(ep + this.editingId, this.form);
           this[list] = this[list].map(x => x.id === item.id ? item : x);
+        }
+
+        // Тэги для метрик и правил сохраняются отдельными PUT /.../{id}/tags
+        if (type === 'catalog') {
+          await put(`/metric-catalog/${item.id}/tags`, { tag_codes: (this.form.tags || []) });
+        } else if (type === 'rule') {
+          await put(`/recommendation-rules/${item.id}/tags`, { tag_codes: (this.form.tags || []) });
         }
         this.cancelEdit();
       } catch (e) {

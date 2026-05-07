@@ -19,8 +19,9 @@
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
-  <!-- SheetJS: выгрузка таблицы «Управление ресурсами» в .xlsx (см. pageResourceManagement.exportExcel). -->
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- SheetJS (xlsx): выгрузка таблицы «Управление ресурсами» в .xlsx (см. pageResourceManagement.exportExcel).
+       Подключаем локально (docker build кладёт в /vendor), чтобы браузер не блокировал CDN. -->
+  <script defer src="/vendor/xlsx.full.min.js"></script>
 </head>
 <body x-data="shell()" x-init="init()">
 
@@ -1994,6 +1995,227 @@
             </div>
           </div>
 
+          <!-- ── Тэги ── -->
+          <div x-show="tab==='tags'">
+            <div class="tags-split">
+              <!-- Левая колонка: список тэгов -->
+              <div class="card tags-pane">
+                <div class="tags-pane__head">
+                  <div>
+                    <div class="card-title card-title--inline">Тэги</div>
+                    <p class="card-lead">Фильтр и управление.</p>
+                  </div>
+                </div>
+                <div class="tags-pane__body">
+                  <div class="tags-filter">
+                    <input class="cf-input tags-filter__input"
+                           placeholder="Фильтр по коду…"
+                           x-model="tagFilter">
+                    <button type="button"
+                            class="btn btn-primary tags-filter__add"
+                            x-show="tagFilter.trim() && filteredTags.length===0"
+                            :disabled="tagsBusy"
+                            @mousedown.prevent="addTagFromFilter()">
+                      + Добавить
+                    </button>
+                  </div>
+
+                  <div class="chips-wrap chips-wrap--tags">
+                    <template x-for="t in filteredTags" :key="t.id">
+                      <div class="chip chip--tag chip--tagwrap"
+                           :class="selectedTagId===t.id ? 'chip--active' : ''">
+                        <button type="button"
+                                class="chip__select"
+                                :disabled="tagsBusy"
+                                :title="'Выбрать тэг: ' + t.code"
+                                @mousedown.prevent="selectTag(t)">
+                          <span class="chip__txt" x-text="t.code"></span>
+                        </button>
+                        <button type="button"
+                                class="chip__xbtn"
+                                x-show="tagIsDeletable(t)"
+                                :disabled="tagsBusy"
+                                title="Удалить тэг"
+                                @mousedown.prevent.stop="deleteTag(t)">✕</button>
+                      </div>
+                    </template>
+
+                    <div x-show="filteredTags.length===0 && !tagFilter.trim()" class="empty-state empty-state--card" style="margin-top:12px">
+                      <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">sell</span>
+                      <p class="empty-state__title">Нет тэгов</p>
+                      <p class="empty-state__text">Начните печатать в фильтре — появится кнопка «Добавить».</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Правая колонка: связи тэга -->
+              <div class="card tags-pane">
+                <div class="tags-pane__head tags-pane__head--right">
+                  <div>
+                    <div class="card-title card-title--inline">Связи</div>
+                    <p class="card-lead" x-show="!selectedTag">Выберите тэг слева — появятся связанные объекты.</p>
+                    <p class="card-lead" x-show="selectedTag">
+                      Выбран тэг: <strong x-text="selectedTag?.code"></strong>
+                    </p>
+                  </div>
+                  <button type="button"
+                          class="btn btn-warn"
+                          :disabled="!selectedTag || unlinkAllBusy || (function(){ const u=selectedTag?tagUsage(selectedTag.code):null; return !u || (!u.vms.length && !u.okd.length && !u.services.length && !u.metrics.length && !u.rules.length); })()"
+                          @mousedown.prevent="unlinkAllForSelectedTag()">
+                    <span x-show="!unlinkAllBusy">Отвязать все</span>
+                    <span x-show="unlinkAllBusy">…</span>
+                  </button>
+                </div>
+
+                <div class="tags-pane__body" x-show="selectedTag">
+                  <template x-if="selectedTag">
+                    <div>
+                      <template x-if="(function(){ const u=tagUsage(selectedTag.code); return !u.vms.length && !u.okd.length && !u.services.length && !u.metrics.length && !u.rules.length; })()">
+                        <div class="empty-state empty-state--card empty-state--success" style="margin:0">
+                          <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">check_circle</span>
+                          <p class="empty-state__title">Нет связей</p>
+                          <p class="empty-state__text">Этот тэг ни к чему не привязан.</p>
+                        </div>
+                      </template>
+
+                      <div class="tags-links"
+                           x-show="!(function(){ const u=tagUsage(selectedTag.code); return !u.vms.length && !u.okd.length && !u.services.length && !u.metrics.length && !u.rules.length; })()"
+                           x-data="{ openBlock: null }"
+                           x-init="openBlock = defaultOpenBlockForTag(selectedTag.code)"
+                           x-effect="openBlock = defaultOpenBlockForTag(selectedTag.code)">
+
+                        <!-- Контейнеры -->
+                        <details class="tags-links__block"
+                                 x-show="tagUsage(selectedTag.code).services.length"
+                                 :open="openBlock==='services'"
+                                 @toggle="if ($event.target.open) openBlock='services'">
+                          <summary class="tags-links__summary">
+                            <span class="tags-links__summary-left">Контейнеры</span>
+                            <span class="tags-links__summary-right" x-text="tagUsage(selectedTag.code).services.length"></span>
+                          </summary>
+                          <div class="chips-wrap" style="margin-top:10px">
+                            <template x-for="s in tagUsage(selectedTag.code).services" :key="'svc_'+s.id">
+                              <button type="button"
+                                      class="chip chip--service"
+                                      :disabled="tagsBusy"
+                                      :title="'Отвязать тэг от контейнера: ' + (s.code || s.id)"
+                                      @mousedown.prevent="unlinkTagFromItem('service', s, selectedTag.code)">
+                                <span class="chip__txt" x-text="s.code || ('svc#' + s.id)"></span>
+                                <span class="chip__x">✕</span>
+                              </button>
+                            </template>
+                          </div>
+                        </details>
+
+                        <!-- OKD -->
+                        <details class="tags-links__block"
+                                 x-show="tagUsage(selectedTag.code).okd.length"
+                                 :open="openBlock==='okd'"
+                                 @toggle="if ($event.target.open) openBlock='okd'">
+                          <summary class="tags-links__summary">
+                            <span class="tags-links__summary-left">OKD</span>
+                            <span class="tags-links__summary-right" x-text="tagUsage(selectedTag.code).okd.length"></span>
+                          </summary>
+                          <div class="chips-wrap" style="margin-top:10px">
+                            <template x-for="o in tagUsage(selectedTag.code).okd" :key="'okd_'+o.id">
+                              <button type="button"
+                                      class="chip chip--okd"
+                                      :disabled="tagsBusy"
+                                      :title="'Отвязать тэг от OKD: ' + (o.namespace || o.id)"
+                                      @mousedown.prevent="unlinkTagFromItem('okd', o, selectedTag.code)">
+                                <span class="chip__txt" x-text="o.namespace || ('okd#' + o.id)"></span>
+                                <span class="chip__x">✕</span>
+                              </button>
+                            </template>
+                          </div>
+                        </details>
+
+                        <!-- VM -->
+                        <details class="tags-links__block"
+                                 x-show="tagUsage(selectedTag.code).vms.length"
+                                 :open="openBlock==='vms'"
+                                 @toggle="if ($event.target.open) openBlock='vms'">
+                          <summary class="tags-links__summary">
+                            <span class="tags-links__summary-left">VM</span>
+                            <span class="tags-links__summary-right" x-text="tagUsage(selectedTag.code).vms.length"></span>
+                          </summary>
+                          <div class="chips-wrap" style="margin-top:10px">
+                            <template x-for="v in tagUsage(selectedTag.code).vms" :key="'vm_'+v.id">
+                              <button type="button"
+                                      class="chip chip--vm"
+                                      :disabled="tagsBusy"
+                                      :title="'Отвязать тэг от VM: ' + (v.host_name || v.ip || v.id)"
+                                      @mousedown.prevent="unlinkTagFromItem('vm', v, selectedTag.code)">
+                                <span class="chip__txt" x-text="v.host_name || v.ip || ('vm#' + v.id)"></span>
+                                <span class="chip__x">✕</span>
+                              </button>
+                            </template>
+                          </div>
+                        </details>
+
+                        <!-- Метрики -->
+                        <details class="tags-links__block"
+                                 x-show="tagUsage(selectedTag.code).metrics.length"
+                                 :open="openBlock==='metrics'"
+                                 @toggle="if ($event.target.open) openBlock='metrics'">
+                          <summary class="tags-links__summary">
+                            <span class="tags-links__summary-left">Метрики</span>
+                            <span class="tags-links__summary-right" x-text="tagUsage(selectedTag.code).metrics.length"></span>
+                          </summary>
+                          <div class="chips-wrap" style="margin-top:10px">
+                            <template x-for="m in tagUsage(selectedTag.code).metrics" :key="'m_'+m.id">
+                              <button type="button"
+                                      class="chip chip--metric"
+                                      :disabled="tagsBusy"
+                                      :title="'Отвязать тэг от метрики: ' + (m.code || m.id)"
+                                      @mousedown.prevent="unlinkTagFromItem('metric', m, selectedTag.code)">
+                                <span class="chip__txt" x-text="m.code || ('m#' + m.id)"></span>
+                                <span class="chip__x">✕</span>
+                              </button>
+                            </template>
+                          </div>
+                        </details>
+
+                        <!-- Правила -->
+                        <details class="tags-links__block"
+                                 x-show="tagUsage(selectedTag.code).rules.length"
+                                 :open="openBlock==='rules'"
+                                 @toggle="if ($event.target.open) openBlock='rules'">
+                          <summary class="tags-links__summary">
+                            <span class="tags-links__summary-left">Правила</span>
+                            <span class="tags-links__summary-right" x-text="tagUsage(selectedTag.code).rules.length"></span>
+                          </summary>
+                          <div class="chips-wrap" style="margin-top:10px">
+                            <template x-for="r in tagUsage(selectedTag.code).rules" :key="'r_'+r.id">
+                              <button type="button"
+                                      class="chip chip--rule"
+                                      :disabled="tagsBusy"
+                                      :title="'Отвязать тэг от правила: ' + (r.methodology_code || ('rule#' + r.id))"
+                                      @mousedown.prevent="unlinkTagFromItem('rule', r, selectedTag.code)">
+                                <span class="chip__txt" x-text="r.methodology_code || ('rule#' + r.id)"></span>
+                                <span class="chip__x">✕</span>
+                              </button>
+                            </template>
+                          </div>
+                        </details>
+
+                      </div>
+                    </div>
+                  </template>
+                </div>
+
+                <div class="tags-pane__body" x-show="!selectedTag">
+                  <div class="empty-state empty-state--card" style="margin:0">
+                    <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">touch_app</span>
+                    <p class="empty-state__title">Выберите тэг</p>
+                    <p class="empty-state__text">Кликните по тэгу слева — справа появятся привязки.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- ── Контуры (перенесено в Справочники) ── -->
           <div x-show="false" style="display:none">
             <div class="tab-toolbar">
@@ -2079,24 +2301,96 @@
                 </tbody>
                 <template x-for="s in filteredConfigServices" :key="svcContextKey(s)">
                   <tbody>
-                      <tr :class="expandedSvcKey===svcContextKey(s) ? 'row-expanded' : ''">
-                        <td style="text-align:center;padding:0 4px">
+                      <tr :class="[expandedSvcKey===svcContextKey(s) ? 'row-expanded' : '', editingSvcTagKey===svcContextKey(s) ? 'row-edit' : '', (editingSvcTagKey===svcContextKey(s) || (editingSvcTagKey!==svcContextKey(s) && s.tags && s.tags.length)) ? 'main-row--joined-tags' : ''].filter(Boolean).join(' ')">
+                        <td style="text-align:center;padding:0 4px"
+                            x-bind:rowspan="(editingSvcTagKey !== svcContextKey(s) && s.tags && s.tags.length) ? 2 : 1">
                           <button class="btn-expand"
                                   :class="expandedSvcKey===svcContextKey(s) ? 'btn-expand--open' : ''"
                                   :title="expandedSvcKey===svcContextKey(s) ? 'Скрыть метрики' : 'Метрики okd_container'"
                                   @mousedown.prevent="toggleExpand(s)">▶</button>
                         </td>
                         <td>
-                          <code class="code-badge" x-text="s.code"></code>
+                          <div>
+                            <code class="code-badge" x-text="s.code"></code>
+                          </div>
                         </td>
                         <td>
-                          <span x-text="s.name || '—'"></span>
+                          <template x-if="editingSvcTagKey !== svcContextKey(s)">
+                            <span x-text="s.name || '—'"></span>
+                          </template>
+                          <template x-if="editingSvcTagKey === svcContextKey(s)">
+                            <div>
+                              <span x-text="s.name || '—'"></span>
+                              <div class="tagpick-hint">Код контейнера не редактируется.</div>
+                            </div>
+                          </template>
                         </td>
-                        <td>
+                        <td x-bind:rowspan="(editingSvcTagKey !== svcContextKey(s) && s.tags && s.tags.length) ? 2 : 1">
                           <span x-text="productName(s.product_id)"></span>
                         </td>
-                        <td class="row-actions">
-                          <span class="muted" style="font-size:12px;color:#64748b">метрики →</span>
+                        <td class="row-actions"
+                            x-bind:rowspan="(editingSvcTagKey !== svcContextKey(s) && s.tags && s.tags.length) ? 2 : 1">
+                          <template x-if="editingSvcTagKey !== svcContextKey(s)">
+                            <span style="display:inline-flex;gap:6px;align-items:center">
+                              <button type="button" class="btn-icon" title="Редактировать тэги"
+                                      @mousedown.prevent="beginEditServiceTags(s)">✎</button>
+                              <button type="button" class="btn-icon btn-warn" title="Удалить контейнер"
+                                      @mousedown.prevent="del('service', s.id)">✕</button>
+                            </span>
+                          </template>
+                          <template x-if="editingSvcTagKey === svcContextKey(s)">
+                            <span style="display:inline-flex;gap:6px;align-items:center">
+                              <button type="button" class="btn-icon btn-ok" :disabled="saving"
+                                      title="Сохранить"
+                                      @mousedown.prevent="saveServiceTags(s)">✓</button>
+                              <button type="button" class="btn-icon"
+                                      title="Отмена"
+                                      @mousedown.prevent="cancelEditServiceTags()">✕</button>
+                            </span>
+                          </template>
+                        </td>
+                      </tr>
+                      <template x-if="editingSvcTagKey !== svcContextKey(s) && s.tags && s.tags.length">
+                        <tr class="tags-view-row">
+                          <td colspan="2" class="tags-view-cell">
+                            <div class="seedline seedline--table-full">
+                              <template x-for="t in (s.tags || [])" :key="'svctag-'+s.id+'-'+t">
+                                <span class="seed seed--view" x-text="t"></span>
+                              </template>
+                            </div>
+                          </td>
+                        </tr>
+                      </template>
+
+                      <!-- Редактор тэгов контейнера -->
+                      <tr x-show="editingSvcTagKey === svcContextKey(s)" class="metrics-panel-row">
+                        <td colspan="5" class="panel-edit-surface">
+                          <div class="filter-label" style="margin-bottom:8px">Тэги — <code x-text="s.code"></code></div>
+                          <div class="seedbox seedbox--table-full">
+                            <template x-for="t in (serviceEditTags || [])" :key="'svc-edit-tag-'+s.id+'-'+t">
+                              <span class="seed seed--tag">
+                                <span class="seed__text" x-text="t"></span>
+                                <button type="button" class="seed__x"
+                                        @mousedown.prevent="openTagPicker('service_edit'); removeTagFromPicker(t)">✕</button>
+                              </span>
+                            </template>
+                            <input class="seedbox__input"
+                                   placeholder="Тэги (2+ символа)…"
+                                   x-model="tagPickInput"
+                                   @focus="openTagPicker('service_edit')"
+                                   @input="openTagPicker('service_edit')"
+                                   @keydown.enter.prevent="openTagPicker('service_edit'); addTagToPicker(tagPickInput)"
+                                   @blur="setTimeout(() => closeTagPicker(), 150)">
+                            <div class="seedbox__suggest"
+                                 x-show="tagPickOpen && tagPickFor==='service_edit' && tagPickSuggestions.length">
+                              <template x-for="sug in tagPickSuggestions" :key="'svc-edit-sug-'+s.id+'-'+sug">
+                                <button type="button" class="seedbox__suggest-item"
+                                        @mousedown.prevent="openTagPicker('service_edit'); addTagToPicker(sug)"
+                                        x-text="sug"></button>
+                              </template>
+                            </div>
+                          </div>
+                          <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
                         </td>
                       </tr>
 
@@ -2211,6 +2505,34 @@
                   <input class="cf-input" :class="{ 'cf-field--error': okdCreateErrFields.namespace }"
                          x-model="newOkdForm.namespace" placeholder="например inplan-dev">
                 </div>
+                <div class="tagpick" style="flex-basis:100%;min-width:260px">
+                  <div class="filter-label">Тэги</div>
+                  <div class="seedbox">
+                    <template x-for="t in (newOkdFormTags || [])" :key="'nokd-tag-'+t">
+                      <span class="seed seed--tag">
+                        <span class="seed__text" x-text="t"></span>
+                        <button type="button" class="seed__x"
+                                @mousedown.prevent="openTagPicker('okd_new'); removeTagFromPicker(t)">✕</button>
+                      </span>
+                    </template>
+                    <input class="seedbox__input"
+                           placeholder="Начните ввод (2+ символа)…"
+                           x-model="tagPickInput"
+                           @focus="openTagPicker('okd_new')"
+                           @input="openTagPicker('okd_new')"
+                           @keydown.enter.prevent="openTagPicker('okd_new'); addTagToPicker(tagPickInput)"
+                           @blur="setTimeout(() => closeTagPicker(), 150)">
+                    <div class="seedbox__suggest"
+                         x-show="tagPickOpen && tagPickFor==='okd_new' && tagPickSuggestions.length">
+                      <template x-for="s in tagPickSuggestions" :key="'nokd-sug-'+s">
+                        <button type="button" class="seedbox__suggest-item"
+                                @mousedown.prevent="openTagPicker('okd_new'); addTagToPicker(s)"
+                                x-text="s"></button>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="tagpick-hint">Если оставить пусто — будет тэг по умолчанию (<code>okd</code>).</div>
+                </div>
                 <button type="button" class="btn btn-sm btn-ok" :disabled="saving"
                         @mousedown.prevent="saveNewOkd()">Создать</button>
                 <button type="button" class="btn btn-sm"
@@ -2233,24 +2555,31 @@
                 </tbody>
                 <template x-for="o in filteredOkdRows" :key="'okdrow-'+o.id">
                   <tbody>
-                    <tr :class="expandedOkdId === o.id ? 'row-expanded' : ''">
-                      <td style="text-align:center;padding:0 4px">
+                    <tr :class="[expandedOkdId === o.id ? 'row-expanded' : '', editingOkdId === o.id ? 'row-edit' : '', (editingOkdId === o.id || (editingOkdId !== o.id && o.tags && o.tags.length)) ? 'main-row--joined-tags' : ''].filter(Boolean).join(' ')">
+                      <td style="text-align:center;padding:0 4px"
+                          x-bind:rowspan="(editingOkdId !== o.id && o.tags && o.tags.length) ? 2 : 1">
                         <button type="button" class="btn-expand" :class="expandedOkdId===o.id ? 'btn-expand--open' : ''"
                                 :disabled="editingOkdId === o.id"
                                 @mousedown.prevent="toggleOkdExpand(o.id)">▶</button>
                       </td>
                       <td>
                         <template x-if="editingOkdId !== o.id">
-                          <code class="code-badge" x-text="o.namespace || '—'"></code>
+                          <div>
+                            <code class="code-badge" x-text="o.namespace || '—'"></code>
+                          </div>
                         </template>
                         <template x-if="editingOkdId === o.id">
-                          <input class="cf-input" style="min-width:180px" x-model="okdEditNamespace"
-                                 @keydown.enter.prevent="saveOkdEdit(o.id)">
+                          <div>
+                            <input class="cf-input" style="min-width:180px;width:100%;max-width:420px" x-model="okdEditNamespace"
+                                   @keydown.enter.prevent="saveOkdEdit(o.id)">
+                          </div>
                         </template>
                       </td>
                       <td x-text="envName(o.environment_id)"></td>
-                      <td x-text="productName(o.product_id)"></td>
-                      <td class="row-actions" style="text-align:right;white-space:nowrap">
+                      <td x-text="productName(o.product_id)"
+                          x-bind:rowspan="(editingOkdId !== o.id && o.tags && o.tags.length) ? 2 : 1"></td>
+                      <td class="row-actions" style="text-align:right;white-space:nowrap"
+                          x-bind:rowspan="(editingOkdId !== o.id && o.tags && o.tags.length) ? 2 : 1">
                         <template x-if="editingOkdId !== o.id">
                           <span>
                             <button type="button" class="btn-icon" title="Изменить namespace"
@@ -2266,6 +2595,47 @@
                             <button type="button" class="btn-icon" @mousedown.prevent="cancelEditOkd()">✕</button>
                           </span>
                         </template>
+                      </td>
+                    </tr>
+                    <template x-if="editingOkdId !== o.id && o.tags && o.tags.length">
+                      <tr class="tags-view-row">
+                        <td colspan="2" class="tags-view-cell">
+                          <div class="seedline seedline--table-full">
+                            <template x-for="t in (o.tags || [])" :key="'okdtag-'+o.id+'-'+t">
+                              <span class="seed seed--view" x-text="t"></span>
+                            </template>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                    <!-- Тэги при редактировании — на всю ширину таблицы (не только колонка Namespace) -->
+                    <tr x-show="editingOkdId === o.id" class="okd-tags-edit-row">
+                      <td colspan="5" class="panel-edit-surface">
+                        <div class="seedbox seedbox--table-full">
+                          <template x-for="t in (okdEditTags || [])" :key="'okd-edit-tag-'+o.id+'-'+t">
+                            <span class="seed seed--tag">
+                              <span class="seed__text" x-text="t"></span>
+                              <button type="button" class="seed__x"
+                                      @mousedown.prevent="openTagPicker('okd_edit'); removeTagFromPicker(t)">✕</button>
+                            </span>
+                          </template>
+                          <input class="seedbox__input"
+                                 placeholder="Тэги (2+ символа)…"
+                                 x-model="tagPickInput"
+                                 @focus="openTagPicker('okd_edit')"
+                                 @input="openTagPicker('okd_edit')"
+                                 @keydown.enter.prevent="openTagPicker('okd_edit'); addTagToPicker(tagPickInput)"
+                                 @blur="setTimeout(() => closeTagPicker(), 150)">
+                          <div class="seedbox__suggest"
+                               x-show="tagPickOpen && tagPickFor==='okd_edit' && tagPickSuggestions.length">
+                            <template x-for="s in tagPickSuggestions" :key="'okd-edit-sug-'+o.id+'-'+s">
+                              <button type="button" class="seedbox__suggest-item"
+                                      @mousedown.prevent="openTagPicker('okd_edit'); addTagToPicker(s)"
+                                      x-text="s"></button>
+                            </template>
+                          </div>
+                        </div>
+                        <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
                       </td>
                     </tr>
                     <tr x-show="expandedOkdId === o.id" class="metrics-panel-row">
@@ -2365,6 +2735,34 @@
                   <input class="cf-input" :class="{ 'cf-field--error': vmCreateErrFields.host_ip }"
                          style="min-width:140px" x-model="newVmForm.ip" placeholder="10.x.x.x">
                 </div>
+                <div class="tagpick" style="flex-basis:100%;min-width:260px">
+                  <div class="filter-label">Тэги</div>
+                  <div class="seedbox">
+                    <template x-for="t in (newVmFormTags || [])" :key="'nvm-tag-'+t">
+                      <span class="seed seed--tag">
+                        <span class="seed__text" x-text="t"></span>
+                        <button type="button" class="seed__x"
+                                @mousedown.prevent="openTagPicker('vm_new'); removeTagFromPicker(t)">✕</button>
+                      </span>
+                    </template>
+                    <input class="seedbox__input"
+                           placeholder="Начните ввод (2+ символа)…"
+                           x-model="tagPickInput"
+                           @focus="openTagPicker('vm_new')"
+                           @input="openTagPicker('vm_new')"
+                           @keydown.enter.prevent="openTagPicker('vm_new'); addTagToPicker(tagPickInput)"
+                           @blur="setTimeout(() => closeTagPicker(), 150)">
+                    <div class="seedbox__suggest"
+                         x-show="tagPickOpen && tagPickFor==='vm_new' && tagPickSuggestions.length">
+                      <template x-for="s in tagPickSuggestions" :key="'nvm-sug-'+s">
+                        <button type="button" class="seedbox__suggest-item"
+                                @mousedown.prevent="openTagPicker('vm_new'); addTagToPicker(s)"
+                                x-text="s"></button>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="tagpick-hint">Если оставить пусто — будет тэг по умолчанию (<code>linux</code>).</div>
+                </div>
                 <button type="button" class="btn btn-sm btn-ok" :disabled="saving"
                         @mousedown.prevent="saveNewVm()">Создать</button>
                 <button type="button" class="btn btn-sm"
@@ -2387,16 +2785,23 @@
                 </tbody>
                 <template x-for="v in filteredVmRows" :key="'vmrow-'+v.id">
                   <tbody>
-                    <tr :class="expandedVmId === v.id ? 'row-expanded' : ''">
-                      <td style="text-align:center;padding:0 4px">
+                    <tr :class="[expandedVmId === v.id ? 'row-expanded' : '', editingVmId === v.id ? 'row-edit' : '', (editingVmId === v.id || (editingVmId !== v.id && v.tags && v.tags.length)) ? 'main-row--joined-tags' : ''].filter(Boolean).join(' ')">
+                      <td style="text-align:center;padding:0 4px"
+                          x-bind:rowspan="(editingVmId !== v.id && v.tags && v.tags.length) ? 2 : 1">
                         <button type="button" class="btn-expand" :class="expandedVmId===v.id ? 'btn-expand--open' : ''"
                                 :disabled="editingVmId === v.id"
                                 @mousedown.prevent="toggleVmExpand(v.id)">▶</button>
                       </td>
                       <td>
-                        <template x-if="editingVmId !== v.id"><span x-text="v.host_name || '—'"></span></template>
+                        <template x-if="editingVmId !== v.id">
+                          <div>
+                            <code class="code-badge" x-text="v.host_name || '—'"></code>
+                          </div>
+                        </template>
                         <template x-if="editingVmId === v.id">
-                          <input class="cf-input" style="min-width:140px" x-model="vmEditForm.host_name" placeholder="hostname">
+                          <div>
+                            <input class="cf-input" style="min-width:140px;width:100%;max-width:420px" x-model="vmEditForm.host_name" placeholder="hostname">
+                          </div>
                         </template>
                       </td>
                       <td>
@@ -2407,9 +2812,12 @@
                           <input class="cf-input" style="min-width:120px" x-model="vmEditForm.ip" placeholder="IP">
                         </template>
                       </td>
-                      <td x-text="envName(v.environment_id)"></td>
-                      <td x-text="productName(v.product_id)"></td>
-                      <td class="row-actions" style="text-align:right;white-space:nowrap">
+                      <td x-text="envName(v.environment_id)"
+                          x-bind:rowspan="(editingVmId !== v.id && v.tags && v.tags.length) ? 2 : 1"></td>
+                      <td x-text="productName(v.product_id)"
+                          x-bind:rowspan="(editingVmId !== v.id && v.tags && v.tags.length) ? 2 : 1"></td>
+                      <td class="row-actions" style="text-align:right;white-space:nowrap"
+                          x-bind:rowspan="(editingVmId !== v.id && v.tags && v.tags.length) ? 2 : 1">
                         <template x-if="editingVmId !== v.id">
                           <span>
                             <button type="button" class="btn-icon" title="Редактировать"
@@ -2425,6 +2833,47 @@
                             <button type="button" class="btn-icon" @mousedown.prevent="cancelEditVm()">✕</button>
                           </span>
                         </template>
+                      </td>
+                    </tr>
+                    <template x-if="editingVmId !== v.id && v.tags && v.tags.length">
+                      <tr class="tags-view-row">
+                        <td colspan="2" class="tags-view-cell">
+                          <div class="seedline seedline--table-full">
+                            <template x-for="t in (v.tags || [])" :key="'vmtag-'+v.id+'-'+t">
+                              <span class="seed seed--view" x-text="t"></span>
+                            </template>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                    <!-- Тэги при редактировании ВМ — на всю ширину таблицы -->
+                    <tr x-show="editingVmId === v.id" class="vm-tags-edit-row">
+                      <td colspan="6" class="panel-edit-surface">
+                        <div class="seedbox seedbox--table-full">
+                          <template x-for="t in (vmEditTags || [])" :key="'vm-edit-tag-'+v.id+'-'+t">
+                            <span class="seed seed--tag">
+                              <span class="seed__text" x-text="t"></span>
+                              <button type="button" class="seed__x"
+                                      @mousedown.prevent="openTagPicker('vm_edit'); removeTagFromPicker(t)">✕</button>
+                            </span>
+                          </template>
+                          <input class="seedbox__input"
+                                 placeholder="Тэги (2+ символа)…"
+                                 x-model="tagPickInput"
+                                 @focus="openTagPicker('vm_edit')"
+                                 @input="openTagPicker('vm_edit')"
+                                 @keydown.enter.prevent="openTagPicker('vm_edit'); addTagToPicker(tagPickInput)"
+                                 @blur="setTimeout(() => closeTagPicker(), 150)">
+                          <div class="seedbox__suggest"
+                               x-show="tagPickOpen && tagPickFor==='vm_edit' && tagPickSuggestions.length">
+                            <template x-for="s in tagPickSuggestions" :key="'vm-edit-sug-'+v.id+'-'+s">
+                              <button type="button" class="seedbox__suggest-item"
+                                      @mousedown.prevent="openTagPicker('vm_edit'); addTagToPicker(s)"
+                                      x-text="s"></button>
+                            </template>
+                          </div>
+                        </div>
+                        <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
                       </td>
                     </tr>
                     <tr x-show="expandedVmId === v.id" class="metrics-panel-row">
@@ -2486,18 +2935,20 @@
                         @mousedown.prevent="catFilterInfra=''; catFilterCode=''">✕ Сбросить</button>
               </div>
             </div>
-            <div class="card">
-              <table class="data-table">
+            <div class="card catalog-table-wrap">
+              <table class="data-table catalog-table">
                 <thead><tr>
                   <th style="width:28px"></th>
                   <th>Код</th><th>Название</th><th>Инфра</th><th>Единица</th>
                   <th title="Целое ≥ 1. Делитель сырого значения этой метрики в UI и в формулах; число задаётся в каталоге (например 1024² для байт → МиБ)">Коэф. метрики</th>
-                  <th>Агрегация</th><th>Обработчик</th><th>Описание</th><th></th>
+                  <th>Агрегация</th><th>Обработчик</th><th>Описание</th><th class="catalog-th-actions"></th>
                 </tr></thead>
                 <tbody>
-                  <tr x-show="editingId==='new'" class="row-edit">
+                  <tr x-show="editingId==='new'" class="row-edit main-row--joined-tags">
                     <td></td>
-                    <td><input class="cf-input" x-model="form.code" placeholder="CPU_USAGE"></td>
+                    <td>
+                      <input class="cf-input" x-model="form.code" placeholder="CPU_USAGE">
+                    </td>
                     <td><input class="cf-input" x-model="form.name" placeholder="Название"></td>
                     <td>
                       <select class="cf-select" x-model="form.infra_type">
@@ -2530,12 +2981,42 @@
                       <button class="btn-icon" @mousedown.prevent="cancelEdit()">✕</button>
                     </td>
                   </tr>
+                  <tr x-show="editingId==='new'" class="catalog-tags-edit-row row-edit">
+                    <td colspan="10" class="panel-edit-surface">
+                      <div class="seedbox seedbox--table-full">
+                        <template x-for="t in (form.tags || [])" :key="'cat-new-tag-'+t">
+                          <span class="seed seed--tag">
+                            <span class="seed__text" x-text="t"></span>
+                            <button type="button" class="seed__x"
+                                    @mousedown.prevent="openTagPicker('form'); removeTagFromPicker(t)">✕</button>
+                          </span>
+                        </template>
+                        <input class="seedbox__input"
+                               placeholder="Тэги (2+ символа)…"
+                               x-model="tagPickInput"
+                               @focus="openTagPicker('form')"
+                               @input="openTagPicker('form')"
+                               @keydown.enter.prevent="openTagPicker('form'); addTagToPicker(tagPickInput)"
+                               @blur="setTimeout(() => closeTagPicker(), 150)">
+                        <div class="seedbox__suggest"
+                             x-show="tagPickOpen && tagPickFor==='form' && tagPickSuggestions.length">
+                          <template x-for="s in tagPickSuggestions" :key="'cat-new-sug-'+s">
+                            <button type="button" class="seedbox__suggest-item"
+                                    @mousedown.prevent="openTagPicker('form'); addTagToPicker(s)"
+                                    x-text="s"></button>
+                          </template>
+                        </div>
+                      </div>
+                      <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
+                    </td>
+                  </tr>
                 </tbody>
                 <template x-for="m in filteredCatalog" :key="m.id">
                   <tbody>
                     <!-- Основная строка -->
-                    <tr :class="editingId === m.id ? 'row-edit' : (expandedCatalogId===m.id ? 'row-expanded' : '')">
-                      <td style="text-align:center;padding:0 4px">
+                    <tr :class="[editingId === m.id ? 'row-edit' : (expandedCatalogId===m.id ? 'row-expanded' : ''), (editingId === m.id || (editingId !== m.id && m.tags && m.tags.length)) ? 'main-row--joined-tags' : ''].filter(Boolean).join(' ')">
+                      <td style="text-align:center;padding:0 4px"
+                          x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <button class="btn-expand"
                                 :class="expandedCatalogId===m.id ? 'btn-expand--open' : ''"
                                 title="Запрос"
@@ -2549,7 +3030,7 @@
                         <span x-show="editingId !== m.id" x-text="m.name"></span>
                         <input class="cf-input" x-show="editingId === m.id" x-model="form.name">
                       </td>
-                      <td>
+                      <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span class="badge-infra" x-show="editingId !== m.id" x-text="m.infra_type||'—'"></span>
                         <select class="cf-select" x-show="editingId === m.id" x-model="form.infra_type">
                           <option value="okd">okd (namespace)</option>
@@ -2559,15 +3040,15 @@
                           <option value="keycloak">keycloak</option>
                         </select>
                       </td>
-                      <td>
+                      <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span x-show="editingId !== m.id" x-text="m.unit"></span>
                         <input class="cf-input" x-show="editingId === m.id" x-model="form.unit">
                       </td>
-                      <td>
+                      <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span x-show="editingId !== m.id" x-text="m.metric_coeff ?? 1"></span>
                         <input class="cf-input" type="number" min="1" step="1" x-show="editingId === m.id" x-model.number="form.metric_coeff" title="Целое ≥ 1">
                       </td>
-                      <td>
+                      <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span class="badge-agg" x-show="editingId !== m.id" x-text="m.aggregation || 'max'"></span>
                         <select class="cf-select" x-show="editingId === m.id" x-model="form.aggregation">
                           <template x-for="a in AGGREGATIONS" :key="a.value">
@@ -2575,7 +3056,7 @@
                           </template>
                         </select>
                       </td>
-                      <td>
+                      <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span class="badge-handler" x-show="editingId !== m.id" x-text="m.handler_type || '—'"></span>
                         <select class="cf-select" x-show="editingId === m.id" x-model="form.handler_type">
                           <template x-for="h in HANDLER_TYPES" :key="h.value">
@@ -2583,11 +3064,11 @@
                           </template>
                         </select>
                       </td>
-                      <td>
-                        <span class="desc-cell" x-show="editingId !== m.id" x-text="m.description"></span>
+                      <td class="catalog-td-desc" x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
+                        <span class="catalog-desc-view" x-show="editingId !== m.id" x-text="m.description"></span>
                         <input class="cf-input" x-show="editingId === m.id" x-model="form.description">
                       </td>
-                      <td class="row-actions">
+                      <td class="row-actions" x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span x-show="editingId !== m.id">
                           <button class="btn-icon" @mousedown.prevent="startEdit(m)">✎</button>
                           <button class="btn-icon btn-warn" @mousedown.prevent="del('catalog', m.id)">✕</button>
@@ -2598,10 +3079,51 @@
                         </span>
                       </td>
                     </tr>
+                    <template x-if="editingId !== m.id && m.tags && m.tags.length">
+                      <tr class="tags-view-row">
+                        <td colspan="2" class="tags-view-cell">
+                          <div class="seedline seedline--table-full">
+                            <template x-for="t in (m.tags || [])" :key="'mctag-'+m.id+'-'+t">
+                              <span class="seed seed--view" x-text="t"></span>
+                            </template>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
+                    <!-- Тэги при редактировании — на всю ширину таблицы -->
+                    <tr x-show="editingId === m.id" class="catalog-tags-edit-row row-edit">
+                      <td colspan="10" class="panel-edit-surface">
+                        <div class="seedbox seedbox--table-full">
+                          <template x-for="t in (form.tags || [])" :key="'cat-edit-tag-'+m.id+'-'+t">
+                            <span class="seed seed--tag">
+                              <span class="seed__text" x-text="t"></span>
+                              <button type="button" class="seed__x"
+                                      @mousedown.prevent="openTagPicker('form'); removeTagFromPicker(t)">✕</button>
+                            </span>
+                          </template>
+                          <input class="seedbox__input"
+                                 placeholder="Тэги (2+ символа)…"
+                                 x-model="tagPickInput"
+                                 @focus="openTagPicker('form')"
+                                 @input="openTagPicker('form')"
+                                 @keydown.enter.prevent="openTagPicker('form'); addTagToPicker(tagPickInput)"
+                                 @blur="setTimeout(() => closeTagPicker(), 150)">
+                          <div class="seedbox__suggest"
+                               x-show="tagPickOpen && tagPickFor==='form' && tagPickSuggestions.length">
+                            <template x-for="s in tagPickSuggestions" :key="'cat-edit-sug-'+m.id+'-'+s">
+                              <button type="button" class="seedbox__suggest-item"
+                                      @mousedown.prevent="openTagPicker('form'); addTagToPicker(s)"
+                                      x-text="s"></button>
+                            </template>
+                          </div>
+                        </div>
+                        <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
+                      </td>
+                    </tr>
 
                     <!-- Панель редактирования шаблона -->
                     <tr x-show="expandedCatalogId === m.id" class="metrics-panel-row">
-                      <td colspan="9" style="padding:0">
+                      <td colspan="10" style="padding:0">
                         <div class="metrics-panel">
                           <div class="metrics-panel-header">
                             <span>Запрос по умолчанию —
@@ -2689,6 +3211,10 @@
             <div x-show="editingId==='new'" class="card rule-edit-card mb-8">
               <div class="rule-edit-grid">
                 <div class="rule-edit-field">
+                  <label class="filter-label">Код</label>
+                  <input class="cf-input" x-model="form.methodology_code" placeholder="R-VM-CPU-UP-01">
+                </div>
+                <div class="rule-edit-field">
                   <label class="filter-label">Название</label>
                   <input class="cf-input" x-model="form.name" placeholder="OKD: высокая загрузка CPU">
                 </div>
@@ -2745,6 +3271,34 @@
                 <label class="filter-label">Описание</label>
                 <input class="cf-input" x-model="form.description" placeholder="Текст рекомендации для пользователя">
               </div>
+              <div class="panel-edit-surface panel-edit-surface--rules">
+                <label class="filter-label">Тэги</label>
+                <div class="seedbox seedbox--table-full">
+                  <template x-for="t in (form.tags || [])" :key="'rule-new-tag-'+t">
+                    <span class="seed seed--tag">
+                      <span class="seed__text" x-text="t"></span>
+                      <button type="button" class="seed__x"
+                              @mousedown.prevent="openTagPicker('form'); removeTagFromPicker(t)">✕</button>
+                    </span>
+                  </template>
+                  <input class="seedbox__input"
+                         placeholder="Тэги (2+ символа)…"
+                         x-model="tagPickInput"
+                         @focus="openTagPicker('form')"
+                         @input="openTagPicker('form')"
+                         @keydown.enter.prevent="openTagPicker('form'); addTagToPicker(tagPickInput)"
+                         @blur="setTimeout(() => closeTagPicker(), 150)">
+                  <div class="seedbox__suggest"
+                       x-show="tagPickOpen && tagPickFor==='form' && tagPickSuggestions.length">
+                    <template x-for="s in tagPickSuggestions" :key="'rule-new-sug-'+s">
+                      <button type="button" class="seedbox__suggest-item"
+                              @mousedown.prevent="openTagPicker('form'); addTagToPicker(s)"
+                              x-text="s"></button>
+                    </template>
+                  </div>
+                </div>
+                <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
+              </div>
               <div class="edit-actions mt-8">
                 <button class="btn btn-primary" :disabled="saving" @mousedown.prevent="save('rule')">Сохранить</button>
                 <button class="btn" @mousedown.prevent="cancelEdit()">Отмена</button>
@@ -2754,7 +3308,8 @@
             <div class="card">
               <table class="data-table">
                 <colgroup>
-                  <col><!-- Название -->
+                  <col style="width:190px"><!-- Код + тэги -->
+                  <col><!-- Наименование -->
                   <col style="width:80px"><!-- Инфра -->
                   <col><!-- Формула -->
                   <col style="width:130px"><!-- Рекомендация -->
@@ -2764,7 +3319,8 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>Название</th>
+                    <th>Код</th>
+                    <th>Наименование</th>
                     <th>Инфра</th>
                     <th>Формула</th>
                     <th>Рекомендация</th>
@@ -2775,34 +3331,60 @@
                 </thead>
                 <template x-for="r in filteredRules" :key="r.id">
                   <tbody>
-                    <tr :class="r.enabled ? '' : 'row-disabled'">
-                      <td x-text="r.name"></td>
-                      <td><span class="badge-infra" x-text="r.infra_type"></span></td>
+                    <tr :class="[r.enabled ? '' : 'row-disabled', editingId === r.id ? 'row-edit' : '', (editingId === r.id || (r.tags && r.tags.length)) ? 'main-row--joined-tags' : ''].filter(Boolean).join(' ')">
                       <td>
+                        <code class="code-badge" x-show="editingId !== r.id" x-text="r.methodology_code || '—'"></code>
+                        <input class="cf-input" x-show="editingId === r.id" x-model="form.methodology_code"
+                               placeholder="R-VM-CPU-UP-01" style="min-width:140px;width:100%;max-width:320px">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== r.id" x-text="r.name"></span>
+                        <input class="cf-input" x-show="editingId === r.id" x-model="form.name"
+                               style="min-width:160px;width:100%;max-width:480px">
+                      </td>
+                      <td x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1"><span class="badge-infra" x-text="r.infra_type"></span></td>
+                      <td x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1">
                         <code class="rule-formula-cell" x-text="r.formula || '—'"></code>
                       </td>
-                      <td x-text="statusLabel(r.result_status)"></td>
-                      <td x-text="r.priority"></td>
-                      <td>
+                      <td x-text="statusLabel(r.result_status)"
+                          x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1"></td>
+                      <td x-text="r.priority"
+                          x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1"></td>
+                      <td x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1">
                         <span x-show="r.enabled" class="badge-ok">✓</span>
                         <span x-show="!r.enabled" class="badge-off">✕</span>
                       </td>
-                      <td class="row-actions">
-                        <button class="btn-icon" title="Редактировать"
-                                @mousedown.prevent="editingId===r.id ? cancelEdit() : startEdit(r)">✎</button>
-                        <button class="btn-icon btn-warn" title="Удалить"
-                                @mousedown.prevent="del('rule', r.id)">✕</button>
+                      <td class="row-actions" x-bind:rowspan="(editingId !== r.id && r.tags && r.tags.length) ? 2 : 1">
+                        <span x-show="editingId !== r.id">
+                          <button type="button" class="btn-icon" title="Редактировать"
+                                  @mousedown.prevent="startEdit(r)">✎</button>
+                          <button type="button" class="btn-icon btn-warn" title="Удалить"
+                                  @mousedown.prevent="del('rule', r.id)">✕</button>
+                        </span>
+                        <span x-show="editingId === r.id">
+                          <button type="button" class="btn-icon btn-ok" title="Сохранить" :disabled="saving"
+                                  @mousedown.prevent="save('rule')">✓</button>
+                          <button type="button" class="btn-icon" title="Отмена"
+                                  @mousedown.prevent="cancelEdit()">✕</button>
+                        </span>
                       </td>
                     </tr>
+                    <template x-if="editingId !== r.id && r.tags && r.tags.length">
+                      <tr class="tags-view-row">
+                        <td colspan="2" class="tags-view-cell">
+                          <div class="seedline seedline--table-full">
+                            <template x-for="t in (r.tags || [])" :key="'ruletag-'+r.id+'-'+t">
+                              <span class="seed seed--view" x-text="t"></span>
+                            </template>
+                          </div>
+                        </td>
+                      </tr>
+                    </template>
                     <!-- Встроенная форма редактирования -->
                     <tr x-show="editingId === r.id" class="rule-inline-edit-row">
-                        <td colspan="7" style="padding:0">
+                        <td colspan="8" style="padding:0">
                           <div class="rule-edit-card rule-edit-card--inline">
                             <div class="rule-edit-grid">
-                              <div class="rule-edit-field">
-                                <label class="filter-label">Название</label>
-                                <input class="cf-input" x-model="form.name">
-                              </div>
                               <div class="rule-edit-field">
                                 <label class="filter-label">Инфра-тип</label>
                                 <select class="cf-select" x-model="form.infra_type">
@@ -2852,9 +3434,33 @@
                               <label class="filter-label">Описание</label>
                               <input class="cf-input" x-model="form.description">
                             </div>
-                            <div class="edit-actions mt-8">
-                              <button class="btn btn-primary" :disabled="saving" @mousedown.prevent="save('rule')">Сохранить</button>
-                              <button class="btn" @mousedown.prevent="cancelEdit()">Отмена</button>
+                            <div class="panel-edit-surface panel-edit-surface--rules">
+                              <label class="filter-label">Тэги</label>
+                              <div class="seedbox seedbox--table-full">
+                                <template x-for="t in (form.tags || [])" :key="'rule-edit-tag-'+r.id+'-'+t">
+                                  <span class="seed seed--tag">
+                                    <span class="seed__text" x-text="t"></span>
+                                    <button type="button" class="seed__x"
+                                            @mousedown.prevent="openTagPicker('form'); removeTagFromPicker(t)">✕</button>
+                                  </span>
+                                </template>
+                                <input class="seedbox__input"
+                                       placeholder="Тэги (2+ символа)…"
+                                       x-model="tagPickInput"
+                                       @focus="openTagPicker('form')"
+                                       @input="openTagPicker('form')"
+                                       @keydown.enter.prevent="openTagPicker('form'); addTagToPicker(tagPickInput)"
+                                       @blur="setTimeout(() => closeTagPicker(), 150)">
+                                <div class="seedbox__suggest"
+                                     x-show="tagPickOpen && tagPickFor==='form' && tagPickSuggestions.length">
+                                  <template x-for="s in tagPickSuggestions" :key="'rule-edit-sug-'+r.id+'-'+s">
+                                    <button type="button" class="seedbox__suggest-item"
+                                            @mousedown.prevent="openTagPicker('form'); addTagToPicker(s)"
+                                            x-text="s"></button>
+                                  </template>
+                                </div>
+                              </div>
+                              <div class="tagpick-hint" style="margin-top:6px">Добавлять можно только тэги из подсказок (существующие в справочнике).</div>
                             </div>
                           </div>
                         </td>
@@ -3142,8 +3748,7 @@
 
   <script src="/vendor/chart.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
-  <script src="/vendor/xlsx.full.min.js"
-          onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'"></script>
+  <script src="/vendor/xlsx.full.min.js"></script>
   <script src="/api.js?v=dev-20260506-scheduled-appconfirm"></script>
   <script src="/app.js?v=dev-20260506-scheduled-appconfirm"></script>
 </body>

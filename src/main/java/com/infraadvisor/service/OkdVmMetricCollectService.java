@@ -48,6 +48,12 @@ public class OkdVmMetricCollectService {
             LEFT JOIN okd_collect_config cc
                    ON cc.metric_id = mc.id AND cc.okd_id = ?
             WHERE (? IS NULL OR mc.infra_type = ?)
+              AND EXISTS (
+                SELECT 1
+                FROM metric_catalog_tag mct
+                JOIN okd_tag ot ON ot.tag_id = mct.tag_id
+                WHERE mct.metric_id = mc.id AND ot.okd_id = ?
+              )
             ORDER BY mc.name
             """;
 
@@ -68,6 +74,12 @@ public class OkdVmMetricCollectService {
             LEFT JOIN virtual_machine_collect_config cc
                    ON cc.metric_id = mc.id AND cc.virtual_machine_id = ?
             WHERE (? IS NULL OR mc.infra_type = ?)
+              AND EXISTS (
+                SELECT 1
+                FROM metric_catalog_tag mct
+                JOIN virtual_machine_tag vt ON vt.tag_id = mct.tag_id
+                WHERE mct.metric_id = mc.id AND vt.virtual_machine_id = ?
+              )
             ORDER BY mc.name
             """;
 
@@ -140,11 +152,22 @@ public class OkdVmMetricCollectService {
                 FROM metric_catalog mc
                 WHERE mc.infra_type = 'okd'
                   AND mc.handler_type = 'prometheus'
+                  AND EXISTS (
+                    SELECT 1
+                    FROM metric_catalog_tag mct
+                    JOIN okd_tag ot ON ot.tag_id = mct.tag_id
+                    WHERE mct.metric_id = mc.id AND ot.okd_id = ?
+                  )
                 ON CONFLICT ON CONSTRAINT okd_collect_config_okd_metric_key
                 DO NOTHING
                 """;
-        logJdbcInsert("INSERT okd_collect_config (batch okd_id=" + okdId + ")", insertOkdConfigs, okdId, DEFAULT_COLLECT_INTERVAL_SEC);
-        int inserted = jdbc.update(insertOkdConfigs, okdId, DEFAULT_COLLECT_INTERVAL_SEC);
+        logJdbcInsert(
+                "INSERT okd_collect_config (batch okd_id=" + okdId + ")",
+                insertOkdConfigs,
+                okdId,
+                DEFAULT_COLLECT_INTERVAL_SEC,
+                okdId);
+        int inserted = jdbc.update(insertOkdConfigs, okdId, DEFAULT_COLLECT_INTERVAL_SEC, okdId);
         log.info("Метрики OKD id={}: okd_collect_config затронуто строк (INSERT … DO NOTHING): {}", okdId, inserted);
     }
 
@@ -205,6 +228,12 @@ public class OkdVmMetricCollectService {
                 FROM metric_catalog mc
                 WHERE mc.infra_type = 'vm'
                   AND mc.handler_type = 'prometheus'
+                  AND EXISTS (
+                    SELECT 1
+                    FROM metric_catalog_tag mct
+                    JOIN virtual_machine_tag vt ON vt.tag_id = mct.tag_id
+                    WHERE mct.metric_id = mc.id AND vt.virtual_machine_id = ?
+                  )
                 ON CONFLICT ON CONSTRAINT vm_collect_config_vm_metric_key
                 DO NOTHING
                 """;
@@ -212,8 +241,9 @@ public class OkdVmMetricCollectService {
                 "INSERT virtual_machine_collect_config (batch virtual_machine_id=" + virtualMachineId + ")",
                 insertVmConfigs,
                 virtualMachineId,
-                DEFAULT_COLLECT_INTERVAL_SEC);
-        int inserted = jdbc.update(insertVmConfigs, virtualMachineId, DEFAULT_COLLECT_INTERVAL_SEC);
+                DEFAULT_COLLECT_INTERVAL_SEC,
+                virtualMachineId);
+        int inserted = jdbc.update(insertVmConfigs, virtualMachineId, DEFAULT_COLLECT_INTERVAL_SEC, virtualMachineId);
         log.info(
                 "Метрики VM id={}: virtual_machine_collect_config затронуто строк (INSERT … DO NOTHING): {}",
                 virtualMachineId,
@@ -241,7 +271,8 @@ public class OkdVmMetricCollectService {
                                 (Integer) rs.getObject("interval_sec")),
                 okdId,
                 filter,
-                filter);
+                filter,
+                okdId);
     }
 
     public List<MetricStatusRow> metricsForVirtualMachine(int virtualMachineId, String catalogInfraType) {
@@ -265,7 +296,8 @@ public class OkdVmMetricCollectService {
                                 (Integer) rs.getObject("interval_sec")),
                 virtualMachineId,
                 filter,
-                filter);
+                filter,
+                virtualMachineId);
     }
 
     @Transactional

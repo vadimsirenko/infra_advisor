@@ -29,7 +29,8 @@ public final class InfraDtos {
             String namespace,
             int productEnvironmentId,
             int productId,
-            int environmentId) {}
+            int environmentId,
+            List<String> tags) {}
 
     public record VmRow(
             int id,
@@ -37,7 +38,20 @@ public final class InfraDtos {
             String ip,
             int productEnvironmentId,
             int productId,
-            int environmentId) {}
+            int environmentId,
+            List<String> tags) {}
+
+    /** Тэг (справочник): у тэга есть только код. */
+    public record TagRow(int id, String code) {}
+
+    /** Тело {@code POST /tags}. */
+    public record TagCreateBody(String code) {}
+
+    /** Тело {@code PUT /tags/{id}}: меняем только code. */
+    public record TagPutBody(String code) {}
+
+    /** Тело для установки тэгов на объект: это полный список тэгов (не «добавить/удалить»). */
+    public record SetTagsBody(List<String> tagCodes) {}
 
     /** Тело {@code POST /okd}: продукт, контур и namespace кластера. */
     public record OkdCreateBody(Integer productId, Integer environmentId, String namespace) {}
@@ -133,7 +147,8 @@ public final class InfraDtos {
             Integer okdPodId,
             Integer replicCount,
             Integer okdId,
-            String namespace) {}
+            String namespace,
+            List<String> tags) {}
 
     /** PATCH {@code /okd-pod/{id}}: без {@code okd_id} или с {@code null} — без изменений. */
     public record OkdPodPatchBody(Integer okdId) {}
@@ -180,7 +195,8 @@ public final class InfraDtos {
             String aggregation,
             String handlerType,
             Object defaultRequestTemplate,
-            int metricCoeff) {}
+            int metricCoeff,
+            List<String> tags) {}
 
     /**
      * Тело create/put каталога: при {@code PUT} поля {@code code}/{@code name} меняются только если не {@code null}
@@ -224,6 +240,10 @@ public final class InfraDtos {
             Instant ts) {}
 
     public static MetricCatalogRow fromCatalog(MetricCatalog m) {
+        return fromCatalog(m, List.of());
+    }
+
+    public static MetricCatalogRow fromCatalog(MetricCatalog m, List<String> tags) {
         int coeff = m.getMetricCoeff() != null ? m.getMetricCoeff() : 1;
         return new MetricCatalogRow(
                 m.getId(),
@@ -235,7 +255,8 @@ public final class InfraDtos {
                 m.getAggregation(),
                 m.getHandlerType(),
                 m.getDefaultRequestTemplate(),
-                coeff);
+                coeff,
+                tags != null ? tags : List.of());
     }
 
     /** Для POST каталога: {@code null} → 1, иначе целое ≥ 1. */

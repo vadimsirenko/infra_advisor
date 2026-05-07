@@ -17,9 +17,11 @@ import com.infraadvisor.repository.MetricCollectConfigRepository;
 import com.infraadvisor.repository.MonitoredServiceRepository;
 import com.infraadvisor.service.InfraMapping;
 import com.infraadvisor.service.ServiceCollectInitService;
+import com.infraadvisor.service.TagLinkService;
 import com.infraadvisor.util.RequestParamInt;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.Collections;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -50,8 +52,11 @@ public class ServiceWebController {
     private final MetricCatalogRepository metricCatalogRepository;
     private final MetricCollectConfigRepository metricCollectConfigRepository;
     private final JdbcTemplate jdbc;
+    private final TagLinkService tagLinkService;
 
-    private static MonitoredServiceViewRow mapServiceView(MonitoredServiceRepository.ServiceViewRow r) {
+    private MonitoredServiceViewRow mapServiceView(MonitoredServiceRepository.ServiceViewRow r) {
+        List<String> tags =
+                r.getId() != null ? tagLinkService.containerTags(r.getId()) : Collections.emptyList();
         return new MonitoredServiceViewRow(
                 r.getId(),
                 r.getCode(),
@@ -62,7 +67,8 @@ public class ServiceWebController {
                 r.getOkdPodId(),
                 r.getReplicCount(),
                 r.getOkdId(),
-                r.getNamespace());
+                r.getNamespace(),
+                tags);
     }
 
     @Operation(summary = "Список контейнеров (сервисов)")
@@ -82,11 +88,11 @@ public class ServiceWebController {
 
         if ("keycloak".equals(it)) {
             return monitoredServiceRepository.findServiceViewsKeycloak().stream()
-                    .map(ServiceWebController::mapServiceView)
+                    .map(this::mapServiceView)
                     .toList();
         }
         return monitoredServiceRepository.findServiceViewsViaOkdPec(pid, eid).stream()
-                .map(ServiceWebController::mapServiceView)
+                .map(this::mapServiceView)
                 .toList();
     }
 
@@ -119,6 +125,8 @@ public class ServiceWebController {
         s.setCode(code);
         s.setName(name);
         MonitoredService saved = monitoredServiceRepository.save(s);
+        // По умолчанию у контейнера должен быть хотя бы один тэг.
+        tagLinkService.setContainerTags(saved.getId(), List.of("container"));
         serviceCollectInitService.initForService(saved.getId());
         return InfraDtos.fromMonitoredService(saved);
     }

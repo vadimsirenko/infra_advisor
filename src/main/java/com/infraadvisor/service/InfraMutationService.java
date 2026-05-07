@@ -12,6 +12,7 @@ import com.infraadvisor.repository.ProductEnvironmentRepository;
 import com.infraadvisor.repository.ProductRepository;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
 import com.infraadvisor.util.AfterCommit;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +30,7 @@ public class InfraMutationService {
     private final ProductRepository productRepository;
     private final EnvironmentRepository environmentRepository;
     private final OkdVmMetricCollectService okdVmMetricCollectService;
+    private final TagLinkService tagLinkService;
 
     @Transactional
     public InfraDtos.OkdRow patchOkdNamespace(int id, InfraDtos.OkdNamespacePatchBody body) {
@@ -44,7 +46,8 @@ public class InfraMutationService {
                 okd.getNamespace(),
                 pec.getId(),
                 pec.getApplicationId(),
-                pec.getContourTypeId());
+                pec.getContourTypeId(),
+                tagLinkService.okdTags(okd.getId()));
     }
 
     @Transactional
@@ -73,6 +76,9 @@ public class InfraMutationService {
         v.setIp(ip);
         VirtualMachineEntity saved = virtualMachineEntityRepository.saveAndFlush(v);
         int vmId = saved.getId();
+        // По умолчанию у VM должен быть хотя бы один тэг: считаем, что это linux (если не задано иначе).
+        // Важно: делаем в этой же транзакции, чтобы объект сразу был «валидным» для матчинга метрик/правил.
+        tagLinkService.setVmTags(vmId, List.of("linux"));
         // Инициализацию метрик — после коммита транзакции вызывающего кода (например длинный импорт CSV):
         // иначе JDBC в init может не «увидеть» только что вставленную virtual_machine, и не появятся
         // collect_target / virtual_machine_collect_config.
@@ -127,7 +133,7 @@ public class InfraMutationService {
                         });
     }
 
-    private static InfraDtos.VmRow vmEntityToDto(VirtualMachineEntity v) {
+    private InfraDtos.VmRow vmEntityToDto(VirtualMachineEntity v) {
         ProductEnvironment pec = v.getProductEnvironment();
         return new InfraDtos.VmRow(
                 v.getId(),
@@ -135,6 +141,7 @@ public class InfraMutationService {
                 v.getIp(),
                 pec.getId(),
                 pec.getApplicationId(),
-                pec.getContourTypeId());
+                pec.getContourTypeId(),
+                tagLinkService.vmTags(v.getId()));
     }
 }

@@ -8,6 +8,7 @@ import com.infraadvisor.dto.OpsDtos.RecommendationRuleRow;
 import com.infraadvisor.exception.NotFoundException;
 import com.infraadvisor.openapi.OpenApiDoc;
 import com.infraadvisor.repository.RecommendationRuleRepository;
+import com.infraadvisor.service.TagLinkService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
@@ -34,13 +35,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class RecommendationRuleWebController {
 
     private final RecommendationRuleRepository recommendationRuleRepository;
+    private final TagLinkService tagLinkService;
 
     @Operation(summary = "Список правил рекомендаций")
     @OpenApiDoc.Ok200
     @GetMapping("/recommendation-rules")
     public List<RecommendationRuleRow> listRules() {
         return recommendationRuleRepository.findAllOrdered().stream()
-                .map(OpsDtos::fromRule)
+                .map(r -> OpsDtos.fromRule(r, tagLinkService.ruleTags(r.getId())))
                 .collect(Collectors.toList());
     }
 
@@ -69,7 +71,8 @@ public class RecommendationRuleWebController {
                 req.methodologyCode() != null && !req.methodologyCode().isBlank()
                         ? req.methodologyCode().trim()
                         : null);
-        return OpsDtos.fromRule(recommendationRuleRepository.save(r));
+        RecommendationRule saved = recommendationRuleRepository.save(r);
+        return OpsDtos.fromRule(saved, tagLinkService.ruleTags(saved.getId()));
     }
 
     @Operation(summary = "Обновить правило рекомендации (частично)")
@@ -79,7 +82,8 @@ public class RecommendationRuleWebController {
         RecommendationRule ex =
                 recommendationRuleRepository.findById(id).orElseThrow(() -> new NotFoundException("rule"));
         OpsDtos.applyRecommendationRulePatch(ex, body);
-        return OpsDtos.fromRule(recommendationRuleRepository.save(ex));
+        RecommendationRule saved = recommendationRuleRepository.save(ex);
+        return OpsDtos.fromRule(saved, tagLinkService.ruleTags(saved.getId()));
     }
 
     @Operation(summary = "Удалить правило рекомендации")
