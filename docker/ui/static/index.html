@@ -3074,8 +3074,11 @@
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-confirm-title"
+       @mousedown.self="$store.appConfirm.open && $store.appConfirm.cancel()"
        @keydown.escape.window="$store.appConfirm.open && $store.appConfirm.cancel()">
-    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+    <div class="app-modal-panel app-modal-panel--wide"
+         @click.stop
+         @keydown.tab="$store.appModal.trapTab($event, $el)">
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined"
               :class="{ 'app-modal-panel__icon--danger': $store.appConfirm.variant === 'danger' }"
@@ -3118,8 +3121,11 @@
        role="dialog"
        aria-modal="true"
        aria-labelledby="app-notify-alert-title"
+       @mousedown.self="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()"
        @keydown.escape.window="$store.appNotify.alertOpen && $store.appNotify.closeAlertModal()">
-    <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+    <div class="app-modal-panel app-modal-panel--wide"
+         @click.stop
+         @keydown.tab="$store.appModal.trapTab($event, $el)">
       <div class="app-modal-panel__head">
         <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">info</span>
         <h3 id="app-notify-alert-title" class="app-modal-title" x-text="$store.appNotify.alertTitle"></h3>

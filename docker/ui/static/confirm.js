@@ -75,6 +75,14 @@
         this._refocusOpener();
       },
 
+      /**
+       * Алиас для старых вызовов из разметки.
+       * Важно: это не window.confirm, а действие "подтвердить" в нашем сторе.
+       */
+      confirm() {
+        return this.accept();
+      },
+
       cancel() {
         const r = this._resolver;
         this._resolver = null;
