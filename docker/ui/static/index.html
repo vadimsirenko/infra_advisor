@@ -627,7 +627,7 @@
             <span x-show="service?.infra_type==='okd_container' && service?.replic_count!=null"
                   class="badge-infra"
                   title="Число реплик (по okd_pod.replic_count)"
-                  x-text="'replicas: ' + service.replic_count"></span>
+                  x-text="'replicas: ' + (service?.replic_count ?? '—')"></span>
             <span x-show="service" class="svc-detail-meta">
               <span x-text="productName(service?.product_id)"></span>
               <span class="sep">/</span>

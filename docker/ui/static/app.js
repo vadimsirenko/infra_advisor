@@ -1093,10 +1093,6 @@ function pageResourceDetail() {
       const K_CPU_SAFE = 'K_cpu_safe_step';
       const K_RAM_SAFE = 'K_ram_safe_step';
 
-      // #region agent log
-      fetch('http://127.0.0.1:7577/ingest/c87e9a98-4cdf-4327-a38f-2913d9cbe651',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d398d5'},body:JSON.stringify({sessionId:'d398d5',runId:'pre-fix',hypothesisId:'H2',location:'docker/ui/static/app.js:pageResourceDetail.explainToBe',message:'explainToBe entry',data:{infra, methodology_code:code, result_status:rec?.result_status, toBe, delta},timestamp:Date.now()})}).catch(()=>{});
-      // #endregion
-
       // ── VM CPU ───────────────────────────────────────────────────────
       if (infra === 'vm' && (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_CPU_CORES__MAX__W30');
