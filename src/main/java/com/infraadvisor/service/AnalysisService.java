@@ -68,6 +68,8 @@ public class AnalysisService {
     private static final Set<String> VM_GATE_CODES = Set.of("R-VM-GATE-STEAL", "R-VM-GATE-DISK");
     private static final Set<String> VM_DOWNSIZE_CODES =
             Set.of("R-VM-CPU-DOWN-01", "R-VM-RAM-DOWN-01", "R-VM-DISK-DOWN-01");
+    private static final Set<String> DOWNSIZE_STATUSES = Set.of("reduce_cpu", "reduce_ram", "plan_disk_shrink");
+    private static final String BLOCK_DATA_INCOMPLETE = "R-DATA-INCOMPLETE";
 
     private final MonitoredServiceRepository monitoredServiceRepository;
     private final RecommendationRuleRepository recommendationRuleRepository;
@@ -605,6 +607,18 @@ public class AnalysisService {
             String confidence,
             int dataDays,
             int dataDaysNeeded) {
+        boolean downsize =
+                rule.getResultStatus() != null && DOWNSIZE_STATUSES.contains(rule.getResultStatus());
+        // Методология: на уменьшение нужен более строгий контракт по полноте данных.
+        // Если уверенность низкая из-за покрытия окна — не даём автоматический даунсайз.
+        List<String> blockedBy =
+                (downsize && "low".equalsIgnoreCase(confidence))
+                        ? List.of(BLOCK_DATA_INCOMPLETE)
+                        : List.of();
+        String notes =
+                (downsize && "low".equalsIgnoreCase(confidence))
+                        ? "Недостаточно данных по окну: даунсайз требует более полного покрытия."
+                        : null;
         return new ServiceRecommendation(
                 rule.getId(),
                 rule.getName(),
@@ -616,8 +630,8 @@ public class AnalysisService {
                 confidence,
                 dataDays,
                 dataDaysNeeded,
-                List.of(),
-                null);
+                blockedBy,
+                notes);
     }
 
     /**
@@ -637,6 +651,18 @@ public class AnalysisService {
         for (ServiceRecommendation r : recs) {
             if (r.methodologyCode() != null && VM_DOWNSIZE_CODES.contains(r.methodologyCode())) {
                 String conf = worsenConfidence(r.confidence(), "low");
+                List<String> mergedBlocked =
+                        java.util.stream.Stream.concat(
+                                        (r.blockedBy() == null
+                                                ? java.util.stream.Stream.<String>empty()
+                                                : r.blockedBy().stream()),
+                                        gates.stream())
+                                .distinct()
+                                .toList();
+                String mergedNotes =
+                        (r.notes() == null || r.notes().isBlank())
+                                ? "Даунсайз при активном gate; см. METHODOLOGY.v2 §8.4."
+                                : (r.notes() + " Даунсайз при активном gate; см. METHODOLOGY.v2 §8.4.");
                 out.add(
                         new ServiceRecommendation(
                                 r.ruleId(),
@@ -649,8 +675,8 @@ public class AnalysisService {
                                 conf,
                                 r.dataDays(),
                                 r.dataDaysNeeded(),
-                                gates,
-                                "Даунсайз при активном gate; см. METHODOLOGY.v2 §8.4."));
+                                mergedBlocked,
+                                mergedNotes));
             } else {
                 out.add(r);
             }
