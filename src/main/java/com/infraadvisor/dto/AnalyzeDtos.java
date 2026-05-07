@@ -78,7 +78,7 @@ public class AnalyzeDtos {
             Boolean onlyWithRecommendations) {}
 
     /**
-     * Одна строка: CPU в ядрах; RAM и HDD в Гб (1024-based), для контейнера HDD — ephemeral storage.
+     * Одна строка: CPU в ядрах; RAM и HDD в GiB (1024-based), для контейнера HDD — ephemeral storage.
      *
      * <p>Для VM и OKD namespace в основных полях — округлённый вывод (As-Is к целым, дельта к целым «к нулю»).
      * Поля {@code *Exact} — сырьё до отображаемого округления; для контейнеров всегда {@code null}.

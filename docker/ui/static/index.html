@@ -468,10 +468,10 @@
                   <th class="rm-num">CPU As-Is</th>
                   <th class="rm-num">CPU To-Be</th>
                   <th class="rm-num">CPU Δ</th>
-                  <th class="rm-num">RAM As-Is <span class="rm-unit">(Гб)</span></th>
+                  <th class="rm-num">RAM As-Is <span class="rm-unit">(GiB)</span></th>
                   <th class="rm-num">RAM To-Be</th>
                   <th class="rm-num">RAM Δ</th>
-                  <th class="rm-num">HDD As-Is <span class="rm-unit">(Гб)</span></th>
+                  <th class="rm-num">HDD As-Is <span class="rm-unit">(GiB)</span></th>
                   <th class="rm-num">HDD To-Be</th>
                   <th class="rm-num">HDD Δ</th>
                 </tr>
@@ -500,12 +500,12 @@
                     <td class="rm-num" x-text="fmtRmCpu(r, 'cpu_as_is')"></td>
                     <td class="rm-num" x-text="fmtRmCpu(r, 'cpu_to_be')"></td>
                     <td class="rm-num" :class="deltaClass(r.cpu_delta)" x-text="fmtRmCpu(r, 'cpu_delta')"></td>
-                    <td class="rm-num" x-text="fmtRmGb(r, 'ram_as_is')"></td>
-                    <td class="rm-num" x-text="fmtRmGb(r, 'ram_to_be')"></td>
-                    <td class="rm-num" :class="deltaClass(r.ram_delta)" x-text="fmtRmGb(r, 'ram_delta')"></td>
-                    <td class="rm-num" x-text="fmtRmGb(r, 'hdd_as_is')"></td>
-                    <td class="rm-num" x-text="fmtRmGb(r, 'hdd_to_be')"></td>
-                    <td class="rm-num" :class="deltaClass(r.hdd_delta)" x-text="fmtRmGb(r, 'hdd_delta')"></td>
+                    <td class="rm-num" x-text="fmtRmGiB(r, 'ram_as_is')"></td>
+                    <td class="rm-num" x-text="fmtRmGiB(r, 'ram_to_be')"></td>
+                    <td class="rm-num" :class="deltaClass(r.ram_delta)" x-text="fmtRmGiB(r, 'ram_delta')"></td>
+                    <td class="rm-num" x-text="fmtRmGiB(r, 'hdd_as_is')"></td>
+                    <td class="rm-num" x-text="fmtRmGiB(r, 'hdd_to_be')"></td>
+                    <td class="rm-num" :class="deltaClass(r.hdd_delta)" x-text="fmtRmGiB(r, 'hdd_delta')"></td>
                   </tr>
                 </template>
               </tbody>
@@ -761,11 +761,11 @@
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.cpu_as_is, 'cpu')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
-                                <span class="rec-side-k">RAM (Гб)</span>
+                                <span class="rec-side-k">RAM (GiB)</span>
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.ram_as_is, 'ram')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
-                                <span class="rec-side-k" x-text="diskLabel() + ' (Гб)'"></span>
+                                <span class="rec-side-k" x-text="diskLabel() + ' (GiB)'"></span>
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.hdd_as_is, 'hdd')"></span>
                               </div>
                             </div>
@@ -777,11 +777,11 @@
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.cpu_delta)" x-text="fmtCardSizing(sizingRow.cpu_delta, 'cpu')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
-                                <span class="rec-side-k">RAM (Гб)</span>
+                                <span class="rec-side-k">RAM (GiB)</span>
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.ram_delta)" x-text="fmtCardSizing(sizingRow.ram_delta, 'ram')"></span>
                               </div>
                               <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
-                                <span class="rec-side-k" x-text="diskLabel() + ' (Гб)'"></span>
+                                <span class="rec-side-k" x-text="diskLabel() + ' (GiB)'"></span>
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.hdd_delta)" x-text="fmtCardSizing(sizingRow.hdd_delta, 'hdd')"></span>
                               </div>
                             </div>
@@ -814,12 +814,12 @@
                                     <code x-text="firstRecByStatus(['add_ram','reduce_ram']).methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.resultLine || ''"></div>
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' Гб')?.paramsLine"></div>
+                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.paramsLine"></div>
                                 </div>
                               </template>
 
@@ -831,12 +831,12 @@
                                     <code x-text="firstRecByStatus(['expand_disk','plan_disk_shrink']).methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.resultLine || ''"></div>
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' Гб')?.paramsLine"></div>
+                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.paramsLine"
+                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.paramsLine"></div>
                                 </div>
                               </template>
                             </div>

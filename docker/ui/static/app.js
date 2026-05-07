@@ -653,12 +653,12 @@ function pageResourceManagement() {
           'CPU As-Is': r.cpu_as_is,
           'CPU To-Be': r.cpu_to_be,
           'CPU Δ': r.cpu_delta,
-          'RAM As-Is (Гб)': r.ram_as_is,
-          'RAM To-Be (Гб)': r.ram_to_be,
-          'RAM Δ (Гб)': r.ram_delta,
-          'HDD As-Is (Гб)': r.hdd_as_is,
-          'HDD To-Be (Гб)': r.hdd_to_be,
-          'HDD Δ (Гб)': r.hdd_delta,
+          'RAM As-Is (GiB)': r.ram_as_is,
+          'RAM To-Be (GiB)': r.ram_to_be,
+          'RAM Δ (GiB)': r.ram_delta,
+          'HDD As-Is (GiB)': r.hdd_as_is,
+          'HDD To-Be (GiB)': r.hdd_to_be,
+          'HDD Δ (GiB)': r.hdd_delta,
         }));
         const ws = XLSX.utils.json_to_sheet(data);
         const wb = XLSX.utils.book_new();
@@ -689,7 +689,7 @@ function pageResourceManagement() {
       return n.toFixed(2);
     },
 
-    /** Для VM и OKD namespace в таблице показываем целые ядра/Гб. */
+    /** Для VM и OKD namespace в таблице показываем целые ядра/GiB. */
     _rowIsVmOrNs(r) {
       const t = String(r?.resource_card_type || '').toLowerCase();
       return t === 'vm' || t === 'okd';
@@ -702,7 +702,7 @@ function pageResourceManagement() {
       if (this._rowIsVmOrNs(r)) return String(Math.round(n));
       return n.toFixed(3);
     },
-    fmtRmGb(r, field) {
+    fmtRmGiB(r, field) {
       const v = r ? r[field] : null;
       if (v == null || v === '') return '—';
       const n = Number(v);
@@ -1013,10 +1013,10 @@ function pageResourceDetail() {
     fmtApproxGbFromMib(mib, digits = 2) {
       const gb = this.mibToGb(mib);
       if (gb == null) return '—';
-      return `≈ ${gb.toFixed(digits)} Гб`;
+      return `≈ ${gb.toFixed(digits)} GiB`;
     },
 
-    /** VM и OKD namespace: в карточке (кроме графиков) показываем целые ядра/Гб. */
+    /** VM и OKD namespace: в карточке (кроме графиков) показываем целые ядра/GiB. */
     fmtCardSizing(n, kind) {
       const infra = String(this.service?.infra_type || '').toLowerCase();
       if (n == null || n === '') return '—';
@@ -1139,7 +1139,7 @@ function pageResourceDetail() {
       if (infra === 'vm' && (code === 'R-VM-RAM-UP-01' || code === 'R-VM-RAM-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_MEM_USED__MAX__W30');
         const t = 0.75;
-        // в sizingRow RAM уже в Гб, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
+        // в sizingRow RAM уже в GiB, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
         // current: по возможности берём из sizingRow (это то, что использовал бэкенд для As-Is),
         // иначе fallback на контекст (старые данные).
         const srAsIsGb = this.sizingRow?.ram_as_is_exact ?? this.sizingRow?.ram_as_is;
@@ -1172,7 +1172,7 @@ function pageResourceDetail() {
           `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
         ].join(', ');
 
-        // Пояснение для RAM: все промежуточные значения в MiB + рядом перевод в Гб для удобства.
+        // Пояснение для RAM: все промежуточные значения в MiB + рядом перевод в GiB для удобства.
         const toBeMiB =
           code === 'R-VM-RAM-UP-01'
             ? raw
@@ -1245,7 +1245,7 @@ function pageResourceDetail() {
       if (infra === 'okd' && (code === 'R-NS-RAM-UP-01' || code === 'R-NS-RAM-DOWN-01')) {
         const used = this.ctxVal(rec, 'NS_QUOTA_MEM_USED__MAX__W30');
         const t = 0.75;
-        // current quota hard memory (MiB) в formula_context может быть, но для safe-step берём As-Is из sizingRow (Гб) не подходит
+        // current quota hard memory (MiB) в formula_context может быть, но для safe-step берём As-Is из sizingRow (GiB) не подходит
         // поэтому safe-step для OKD RAM в UI покажем от hard_current_mib из context (если есть), иначе пропустим safe-step.
         const srAsIsGb = this.sizingRow?.ram_as_is_exact ?? this.sizingRow?.ram_as_is;
         const hardMiB =
