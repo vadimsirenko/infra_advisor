@@ -1,10 +1,13 @@
 package com.infraadvisor.service.analysis;
 
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +109,12 @@ public class AnalysisMetricsAggregationLoader {
             Instant from, Instant to, int collectTargetId, String infra) {
         String cfgTable = "vm".equals(infra) ? "virtual_machine_collect_config" : "okd_collect_config";
         String cfgIdCol = "vm".equals(infra) ? "virtual_machine_id" : "okd_id";
+        // В metrics есть два времени:
+        // - ts: когда запись физически попала в БД (может быть "сегодня", даже если данные за февраль)
+        // - metric_date: "сутки", к которым относится значение (то, что выбирает пользователь в UI)
+        // Для анализов VM/OKD период задаётся по дням, поэтому фильтруем по metric_date, а не по ts.
+        LocalDate fromDay = from.atZone(ZoneOffset.UTC).toLocalDate();
+        LocalDate toDay = to.atZone(ZoneOffset.UTC).toLocalDate();
         String sql =
                 """
                 WITH enabled AS (
@@ -113,7 +122,7 @@ public class AnalysisMetricsAggregationLoader {
                            mc.code AS metric_code,
                            COALESCE(mc.aggregation, 'max') AS aggregation,
                            m.value,
-                           m.ts,
+                           m.metric_date,
                            GREATEST(COALESCE(NULLIF(mc.metric_coeff, 0), 1), 1) AS coeff_div
                     FROM metrics m
                     JOIN collect_target ct ON ct.id = m.collect_target_id
@@ -121,7 +130,7 @@ public class AnalysisMetricsAggregationLoader {
                     LEFT JOIN %s cc
                            ON cc.metric_id = m.metric_id
                           AND cc.%s = ct.%s
-                    WHERE m.ts >= ? AND m.ts <= ?
+                    WHERE m.metric_date >= ? AND m.metric_date <= ?
                       AND ct.id = ?
                       AND ct.infra_type = ?
                       AND (cc.id IS NULL OR cc.enabled = TRUE)
@@ -145,7 +154,7 @@ public class AnalysisMetricsAggregationLoader {
                            (value / coeff_div) AS agg_value
                     FROM enabled
                     WHERE aggregation = 'last'
-                    ORDER BY metric_code, ts DESC
+                    ORDER BY metric_code, metric_date DESC
                 )
                 SELECT metric_code, agg_value FROM agg
                 UNION ALL
@@ -156,8 +165,8 @@ public class AnalysisMetricsAggregationLoader {
                 jdbc.query(
                         con -> {
                             PreparedStatement ps = con.prepareStatement(sql);
-                            ps.setTimestamp(1, Timestamp.from(from));
-                            ps.setTimestamp(2, Timestamp.from(to));
+                            ps.setDate(1, Date.valueOf(fromDay));
+                            ps.setDate(2, Date.valueOf(toDay));
                             ps.setInt(3, collectTargetId);
                             ps.setString(4, infra);
                             return ps;
