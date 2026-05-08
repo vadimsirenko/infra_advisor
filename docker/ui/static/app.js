@@ -84,6 +84,28 @@ function serviceNumericIdFromContextKey(key) {
   return Number.isNaN(n) ? null : n;
 }
 
+function syncDomRefs(self, refValues) {
+  try {
+    if (!self || !self.$refs || !refValues) return;
+    for (const [refName, value] of Object.entries(refValues)) {
+      const el = self.$refs[refName];
+      if (!el) continue;
+      el.value = value == null ? '' : String(value);
+    }
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+function applyValuesTwice(self, applyModel, refValues) {
+  applyModel();
+  syncDomRefs(self, refValues);
+  setTimeout(() => {
+    applyModel();
+    syncDomRefs(self, refValues);
+  }, 0);
+}
+
 /* =========================================================
    Hash router store (мгновенная навигация, нет двойного клика)
    ========================================================= */
@@ -93,15 +115,73 @@ document.addEventListener('alpine:init', () => {
     page: 'dashboard',
     resourceType: null,
     resourceId: null,
+    /** query-параметры текущего hash (пример: #/services?tab=vm&product=12). */
+    query: {},
     collapsed: false,
     toggleCollapse() { this.collapsed = !this.collapsed; },
     fromDate: null,   // передаётся при переходе с дашборда
     toDate: null,
+
+    _parseQuery(qs) {
+      const out = {};
+      const s = String(qs || '').replace(/^\?/, '');
+      if (!s) return out;
+      for (const part of s.split('&')) {
+        if (!part) continue;
+        const idx = part.indexOf('=');
+        const kRaw = idx >= 0 ? part.slice(0, idx) : part;
+        const vRaw = idx >= 0 ? part.slice(idx + 1) : '';
+        const k = decodeURIComponent(kRaw || '').trim();
+        if (!k) continue;
+        const v = decodeURIComponent(vRaw || '');
+        out[k] = v;
+      }
+      return out;
+    },
+
+    _stringifyQuery(obj) {
+      const o = obj && typeof obj === 'object' ? obj : {};
+      const pairs = [];
+      for (const [k, v] of Object.entries(o)) {
+        const key = String(k || '').trim();
+        if (!key) continue;
+        if (v == null) continue;
+        const val = String(v);
+        if (val === '') continue;
+        pairs.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+      }
+      return pairs.length ? ('?' + pairs.join('&')) : '';
+    },
+
+    _buildHash(page, pathParts = [], query = {}) {
+      const base = '#/' + String(page || 'dashboard');
+      const extra =
+        Array.isArray(pathParts) && pathParts.length
+          ? '/' + pathParts.map((p) => encodeURIComponent(String(p))).join('/')
+          : '';
+      return base + extra + this._stringifyQuery(query);
+    },
+
+    /** Обновить hash, не добавляя запись в историю браузера. */
+    replace(page, opts = {}) {
+      const pathParts = Array.isArray(opts.pathParts) ? opts.pathParts : [];
+      const query = (opts.query && typeof opts.query === 'object') ? opts.query : {};
+      this.page = page;
+      this.query = { ...query };
+      if (opts.params && typeof opts.params === 'object') Object.assign(this, opts.params);
+      window.location.replace(this._buildHash(page, pathParts, query));
+    },
+
+    /** Переход с добавлением записи в историю браузера. */
     go(page, params = {}) {
       this.page = page;
-      Object.assign(this, params);
-      window.location.hash = '#/' + page + (params.serviceId ? '/' + params.serviceId : '');
+      if (params && typeof params === 'object') Object.assign(this, params);
+      const pathParts = params && params.serviceId ? [params.serviceId] : [];
+      const query = (params && typeof params.query === 'object') ? params.query : {};
+      this.query = { ...query };
+      window.location.hash = this._buildHash(page, pathParts, query);
     },
+
     goService(id, fromDate, toDate) {
       // Единая навигация на «Карточка ресурса»
       this.goResource('container', id, fromDate, toDate);
@@ -111,20 +191,34 @@ document.addEventListener('alpine:init', () => {
       this.resourceId = id;
       this.fromDate  = fromDate || null;
       this.toDate    = toDate   || null;
-      this.go('resource-detail', { });
-      window.location.hash = '#/resource-detail/' + encodeURIComponent(type) + '/' + encodeURIComponent(id);
+      // Даты кладём и в URL, чтобы ссылка на карточку была “самодостаточной”.
+      const q = {};
+      if (this.fromDate) q.from = this.fromDate;
+      if (this.toDate) q.to = this.toDate;
+      this.page = 'resource-detail';
+      this.query = { ...q };
+      window.location.hash = this._buildHash('resource-detail', [type, id], q);
     },
   });
 
   // Синхронизация hash при загрузке
   const parseHash = () => {
-    const h = window.location.hash.replace('#/', '');
-    const parts = h.split('/');
+    const raw = window.location.hash.replace(/^#\//, '');
+    const qIdx = raw.indexOf('?');
+    const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const queryPart = qIdx >= 0 ? raw.slice(qIdx) : '';
+    const parts = String(pathPart || '').split('/');
     const page = parts[0] || 'dashboard';
-    Alpine.store('nav').page = page;
+    const nav = Alpine.store('nav');
+    nav.page = page;
+    nav.query = nav._parseQuery(queryPart);
     if (page === 'resource-detail' && parts[1] && parts[2]) {
-      Alpine.store('nav').resourceType = decodeURIComponent(parts[1]);
-      Alpine.store('nav').resourceId = decodeURIComponent(parts[2]);
+      nav.resourceType = decodeURIComponent(parts[1]);
+      nav.resourceId = decodeURIComponent(parts[2]);
+      // Даты для карточки: берём из URL, иначе оставляем как есть (они могли прийти из предыдущей страницы).
+      const q = nav.query || {};
+      if (q.from) nav.fromDate = q.from;
+      if (q.to) nav.toDate = q.to;
     }
   };
   parseHash();
@@ -229,6 +323,7 @@ function pageDashboard() {
   const ago30 = daysAgo(30).slice(0, 10);
 
   return {
+    _restoringFromUrl: false,
     // Фильтры
     fromDate: ago30,
     toDate: today,
@@ -278,6 +373,54 @@ function pageDashboard() {
       security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
     },
 
+    _restoreFromUrl() {
+      const nav = Alpine.store('nav');
+      const q = nav?.query || {};
+      this._restoringFromUrl = true;
+      this._autoRunFromUrl = (String(q.run || '').trim() === '1');
+      if (q.from) this.fromDate = String(q.from);
+      if (q.to) this.toDate = String(q.to);
+      if (q.product != null) this.filterProduct = String(q.product || '');
+      if (q.env != null) this.filterEnv = String(q.env || '');
+      if (q.infras != null) {
+        const xs = String(q.infras || '')
+          .split(',')
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean);
+        this.filterInfras = xs;
+      }
+    },
+
+    _syncUrlReplace() {
+      const nav = Alpine.store('nav');
+      const infras = Array.isArray(this.filterInfras)
+        ? this.filterInfras.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const q = {
+        from: this.fromDate || '',
+        to: this.toDate || '',
+        product: this.filterProduct || '',
+        env: this.filterEnv || '',
+        infras: infras.length ? infras.join(',') : '',
+        // run=1 означает: «на этой странице уже был запущен анализ; при возврате восстанови результаты»
+        run: this.analyzed ? '1' : '0',
+      };
+      nav.replace('dashboard', { query: q });
+    },
+
+    onFiltersChanged() {
+      // Нормализация, чтобы URL оставался предсказуемым.
+      this.fromDate = String(this.fromDate || '');
+      this.toDate = String(this.toDate || '');
+      this.filterProduct = String(this.filterProduct || '');
+      this.filterEnv = String(this.filterEnv || '');
+      if (!this.filterProduct) this.filterEnv = '';
+      // При смене фильтров считаем, что результаты “устарели” и требуют нового запуска.
+      this.analyzed = false;
+      this.results = [];
+      this._syncUrlReplace();
+    },
+
     /** Растровая иконка типа инфраструктуры для карточки дашборда (пусто — не показывать). */
     dashboardInfraIconUrl(infraType) {
       const k = String(infraType || '').toLowerCase();
@@ -292,6 +435,7 @@ function pageDashboard() {
     },
 
     async load() {
+      this._restoreFromUrl();
       const [p, e, svcs, rules, okdList, vmList, cat] = await Promise.all([
         get('/product/'), get('/environment/'),
         get('/service/'), get('/recommendation-rules/'),
@@ -305,17 +449,56 @@ function pageDashboard() {
       this.stats.rules = rules.filter(r => r.enabled).length;
       this._metricsCatalog = Array.isArray(cat) ? cat : [];
       this.stats.metrics = this._metricsCatalog.length;
+
+      // options в <select> появляются после загрузки справочников.
+      // Подтверждаем значения модели и синхронизируем DOM-контролы.
+      const fp = String(this.filterProduct || '');
+      const fe = String(this.filterEnv || '');
+      const fd = String(this.fromDate || '');
+      const td = String(this.toDate || '');
+      this.$nextTick(() => {
+        this.$nextTick(async () => {
+          applyValuesTwice(
+            this,
+            () => {
+              this.filterProduct = fp;
+              this.filterEnv = fe;
+              this.fromDate = fd;
+              this.toDate = td;
+            },
+            {
+              dashProduct: fp,
+              dashEnv: fe,
+              dashFromDate: fd,
+              dashToDate: td,
+            },
+          );
+
+          // С этого момента пользовательские onChange уже “настоящие”.
+          this._restoringFromUrl = false;
+
+          // Если пришли по ссылке/вернулись назад и run=1 — автоприменяем фильтры (пересчитываем результаты).
+          if (this._autoRunFromUrl && this.filterProduct && this.filterEnv) {
+            await this.analyze();
+          }
+        });
+      });
+
     },
 
     onProductChange() {
+      if (this._restoringFromUrl) return;
       this.filterProduct = String(this.filterProduct || '');
       this.filterEnv = '';
       this.filterInfras = ['okd', 'vm'];
+      this._syncUrlReplace();
     },
 
     onEnvChange() {
+      if (this._restoringFromUrl) return;
       this.filterEnv = String(this.filterEnv || '');
       this.filterInfras = ['okd', 'vm'];
+      this._syncUrlReplace();
     },
 
     _scopeMatch(row) {
@@ -341,6 +524,7 @@ function pageDashboard() {
         appToast('Выберите продукт и контур для анализа.', { variant: 'warn' });
         return;
       }
+      this._syncUrlReplace();
       this.loading = true; this.results = []; this.analyzed = false;
       try {
         const selected = Array.isArray(this.filterInfras) ? this.filterInfras.map(x => String(x || '').toLowerCase()) : [];
@@ -463,6 +647,9 @@ function pageDashboard() {
 
         this.results = filteredUnified;
         this.analyzed = true;
+        // Важно: URL должен зафиксировать run=1, чтобы при возврате назад
+        // страница гарантированно восстановила таблицу (через auto-run).
+        this._syncUrlReplace();
       } catch (e) { appToast('Ошибка анализа: ' + e.message, { variant: 'error' }); }
       this.loading = false;
     },
@@ -493,6 +680,7 @@ function pageResourceManagement() {
   const ago30 = daysAgo(30).slice(0, 10);
 
   return {
+    _restoringFromUrl: false,
     fromDate: ago30,
     toDate: today,
     filterProduct: '',
@@ -533,25 +721,127 @@ function pageResourceManagement() {
       return labels.join(', ') || 'Все';
     },
 
+    _autoRunFromUrl: false,
+
+    _restoreFromUrl() {
+      const nav = Alpine.store('nav');
+      const q = nav?.query || {};
+      this._restoringFromUrl = true;
+      this._autoRunFromUrl = (String(q.run || '').trim() === '1');
+      if (q.from) this.fromDate = String(q.from);
+      if (q.to) this.toDate = String(q.to);
+      if (q.product != null) this.filterProduct = String(q.product || '');
+      if (q.env != null) this.filterEnv = String(q.env || '');
+      if (q.onlyRec != null) {
+        const s = String(q.onlyRec).toLowerCase();
+        this.onlyWithRecommendations = !(s === '0' || s === 'false' || s === 'no');
+      }
+      if (q.infras != null) {
+        const raw = String(q.infras || '');
+        const xs = raw
+          .split(',')
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean);
+        this.filterInfras = xs;
+      }
+    },
+
+    _syncUrlReplace() {
+      const nav = Alpine.store('nav');
+      const infras = Array.isArray(this.filterInfras)
+        ? this.filterInfras.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const q = {
+        from: this.fromDate || '',
+        to: this.toDate || '',
+        product: this.filterProduct || '',
+        env: this.filterEnv || '',
+        infras: infras.length ? infras.join(',') : '',
+        onlyRec: this.onlyWithRecommendations ? '1' : '0',
+        // run=1 означает: «таблица уже была построена; при возврате восстанови её»
+        run: this.loaded ? '1' : '0',
+      };
+      nav.replace('resource-mgmt', { query: q });
+    },
+
+    onFiltersChanged() {
+      // Нормализация для предсказуемого URL (в т.ч. когда пользователь очищает поля)
+      this.filterProduct = String(this.filterProduct || '');
+      this.filterEnv = String(this.filterEnv || '');
+      if (!this.filterProduct) this.filterEnv = '';
+      if (!this.filterEnv) this.filterInfras = [];
+      // При смене фильтров прежняя таблица уже не актуальна.
+      this.rows = [];
+      this.loaded = false;
+      this._syncUrlReplace();
+    },
+
     async load() {
+      this._restoreFromUrl();
       const [p, e] = await Promise.all([get('/product/'), get('/environment/')]);
       this.products = p;
       this.envs = e;
+      // options в <select> появляются после загрузки справочников.
+      // Подтверждаем значения модели ПОСЛЕ появления options, иначе select может
+      // визуально остаться пустым (особенно при возврате назад).
+      const fp = String(this.filterProduct || '');
+      const fe = String(this.filterEnv || '');
+      const fd = String(this.fromDate || '');
+      const td = String(this.toDate || '');
+      const infras = Array.isArray(this.filterInfras) ? this.filterInfras.slice() : [];
+      const onlyRec = !!this.onlyWithRecommendations;
+      // Иногда одного nextTick недостаточно: <option> из x-for могут появиться
+      // уже ПОСЛЕ первого DOM-такта, и тогда <select> визуально остаётся пустым.
+      // Делаем подтверждение на втором такте.
+      this.$nextTick(() => {
+        this.$nextTick(async () => {
+          applyValuesTwice(
+            this,
+            () => {
+              this.filterProduct = fp;
+              this.filterEnv = fe;
+              this.fromDate = fd;
+              this.toDate = td;
+              this.filterInfras = infras;
+              this.onlyWithRecommendations = onlyRec;
+            },
+            {
+              rmProduct: fp,
+              rmEnv: fe,
+              rmFromDate: fd,
+              rmToDate: td,
+            },
+          );
+
+          // Если вернулись назад и run=1 — автоматически строим таблицу.
+          if (this._autoRunFromUrl && this.filterProduct && this.filterEnv) {
+            await this.fetchTable();
+          }
+
+          // Только после того как DOM стабилизировался (options появились)
+          // и автозагрузка таблицы (если была) завершилась — включаем обработчики @change.
+          this._restoringFromUrl = false;
+        });
+      });
     },
 
     onProductChange() {
+      if (this._restoringFromUrl) return;
       this.filterProduct = String(this.filterProduct || '');
       this.filterEnv = '';
       this.filterInfras = [];
+      this._syncUrlReplace();
     },
 
     onEnvChange() {
+      if (this._restoringFromUrl) return;
       this.filterEnv = String(this.filterEnv || '');
       if (!this.filterEnv) {
         this.filterInfras = [];
       } else if (!Array.isArray(this.filterInfras) || this.filterInfras.length === 0) {
         this.filterInfras = ['okd', 'vm'];
       }
+      this._syncUrlReplace();
     },
 
     /** Тело POST /resource-management/table (таблица и Excel используют одни и те же фильтры). */
@@ -575,6 +865,7 @@ function pageResourceManagement() {
     },
 
     async fetchTable() {
+      this._syncUrlReplace();
       this.loading = true;
       this.rows = [];
       this.loaded = false;
@@ -582,6 +873,9 @@ function pageResourceManagement() {
         const body = this.buildTableRequestBody();
         this.rows = await post('/resource-management/table', body) || [];
         this.loaded = true;
+        // Важно: URL должен зафиксировать run=1, чтобы при возврате назад
+        // страница гарантированно восстановила таблицу (через auto-run).
+        this._syncUrlReplace();
       } catch (e) {
         appToast('Ошибка: ' + e.message, { variant: 'error' });
       }
@@ -738,7 +1032,32 @@ function pageServices() {
     filtered: [],
     filterProduct: '', filterEnv: '',
 
+    _restoreFromUrl() {
+      const nav = Alpine.store('nav');
+      const q = nav?.query || {};
+      const tab = String(q.tab || '').trim();
+      if (tab) this.tab = tab;
+      this.filterProduct = String(q.product || this.filterProduct || '');
+      // Для apps контур не выбирается
+      if (this.tab === 'apps') {
+        this.filterEnv = '';
+      } else {
+        this.filterEnv = String(q.env || this.filterEnv || '');
+      }
+    },
+
+    _syncUrlReplace() {
+      const nav = Alpine.store('nav');
+      const q = {
+        tab: this.tab || '',
+        product: this.filterProduct || '',
+        env: (this.tab === 'apps') ? '' : (this.filterEnv || ''),
+      };
+      nav.replace('services', { query: q });
+    },
+
     async load() {
+      this._restoreFromUrl();
       const [svcs, prods, envs, okd, vm, pec] = await Promise.all([
         get('/service/'), get('/product/'), get('/environment/'),
         get('/okd/'), get('/virtual-machine/'), get('/product-env-config/'),
@@ -757,6 +1076,21 @@ function pageServices() {
       if (t === 'apps') {
         this.filterEnv = '';
       }
+      this._syncUrlReplace();
+      this.applyFilter();
+    },
+
+    onProductChange(val) {
+      this.filterProduct = '' + (val ?? '');
+      if (this.tab !== 'apps') this.filterEnv = '';
+      this._syncUrlReplace();
+      this.applyFilter();
+    },
+
+    onEnvChange(val) {
+      if (this.tab === 'apps') return;
+      this.filterEnv = '' + (val ?? '');
+      this._syncUrlReplace();
       this.applyFilter();
     },
 
@@ -1829,6 +2163,34 @@ function pageTemplates() {
       this.productEnvConfigs = pec;
       this.okdRows           = okd;
       this.vmRows            = vm;
+
+      // Восстановление контекста из URL (после загрузки справочников).
+      const nav = Alpine.store('nav');
+      const q = nav?.query || {};
+      const tab = String(q.tab || '').trim();
+      if (tab) this.tab = tab;
+      this.filterProduct = String(q.product || this.filterProduct || '');
+      this.filterEnv = String(q.env || this.filterEnv || '');
+      this.filterTarget = String(q.target || this.filterTarget || '');
+
+      // Если в URL уже есть достаточно данных — сразу загрузим строки.
+      if (this.tab === 'apps') {
+        const pecId = this._pecIdForFilters();
+        if (pecId) this.loadRows(String(pecId));
+      } else if (this.filterProduct && this.filterEnv && this.filterTarget) {
+        this.loadRows(String(this.filterTarget));
+      }
+    },
+
+    _syncUrlReplace() {
+      const nav = Alpine.store('nav');
+      const q = {
+        tab: this.tab || '',
+        product: this.filterProduct || '',
+        env: this.filterEnv || '',
+        target: (this.tab === 'apps') ? '' : (this.filterTarget || ''),
+      };
+      nav.replace('templates', { query: q });
     },
 
     onProductChanged(val) {
@@ -1836,6 +2198,7 @@ function pageTemplates() {
       this.filterEnv = '';
       this.filterTarget = '';
       this.rows = [];
+      this._syncUrlReplace();
     },
 
     onEnvChanged(val) {
@@ -1846,6 +2209,7 @@ function pageTemplates() {
         const pecId = this._pecIdForFilters();
         if (pecId) this.loadRows(String(pecId));
       }
+      this._syncUrlReplace();
     },
 
     setTab(t) {
@@ -1856,6 +2220,7 @@ function pageTemplates() {
         const pecId = this._pecIdForFilters();
         if (pecId) this.loadRows(String(pecId));
       }
+      this._syncUrlReplace();
     },
 
     _pecIdForFilters() {
@@ -1941,6 +2306,7 @@ function pageTemplates() {
 
     async loadRows(svcKey) {
       this.filterTarget = svcKey || '';
+      this._syncUrlReplace();
       if (!this.filterTarget) { this.rows = []; return; }
 
       if (this.tab === 'okd') {
@@ -2390,6 +2756,87 @@ function pageConfig() {
       else if (this.tagPickFor === 'vm_edit') this.vmEditTags = next;
       else if (this.tagPickFor === 'service_edit') this.serviceEditTags = next;
       else this.form.tags = next;
+    },
+
+    _restoreFromUrl() {
+      const nav = Alpine.store('nav');
+      const q = nav?.query || {};
+      const tab = String(q.tab || '').trim();
+      if (tab) this.tab = tab;
+
+      this.svcFilterProduct = String(q.svcProduct || this.svcFilterProduct || '');
+      this.svcFilterName = String(q.svcName || this.svcFilterName || '');
+
+      this.okdFilterProduct = String(q.okdProduct || this.okdFilterProduct || '');
+      this.okdFilterEnv = String(q.okdEnv || this.okdFilterEnv || '');
+
+      this.vmFilterProduct = String(q.vmProduct || this.vmFilterProduct || '');
+      this.vmFilterEnv = String(q.vmEnv || this.vmFilterEnv || '');
+
+      this.catFilterInfra = String(q.catInfra || this.catFilterInfra || '');
+      this.catFilterCode = String(q.catCode || this.catFilterCode || '');
+
+      this.ruleFilterInfra = String(q.ruleInfra || this.ruleFilterInfra || '');
+      this.ruleFilterName = String(q.ruleName || this.ruleFilterName || '');
+      this.ruleFilterMetric = String(q.ruleMetric || this.ruleFilterMetric || '');
+
+      this.thrFilter = String(q.thr || this.thrFilter || '');
+
+      this.tagFilter = String(q.tag || this.tagFilter || '');
+      if (q.tagId != null && String(q.tagId).trim() !== '') {
+        const n = Number(q.tagId);
+        if (Number.isFinite(n)) this.selectedTagId = n;
+      }
+    },
+
+    _syncUrlReplace() {
+      const nav = Alpine.store('nav');
+      const q = {
+        tab: this.tab || '',
+        svcProduct: this.svcFilterProduct || '',
+        svcName: this.svcFilterName || '',
+        okdProduct: this.okdFilterProduct || '',
+        okdEnv: this.okdFilterEnv || '',
+        vmProduct: this.vmFilterProduct || '',
+        vmEnv: this.vmFilterEnv || '',
+        catInfra: this.catFilterInfra || '',
+        catCode: this.catFilterCode || '',
+        ruleInfra: this.ruleFilterInfra || '',
+        ruleName: this.ruleFilterName || '',
+        ruleMetric: this.ruleFilterMetric || '',
+        thr: this.thrFilter || '',
+        tag: this.tagFilter || '',
+        tagId: this.selectedTagId == null ? '' : String(this.selectedTagId),
+      };
+      nav.replace('config', { query: q });
+    },
+
+    onTabChanged(nextTab) {
+      this.tab = String(nextTab || 'products');
+      this.editingId = null;
+      this.editingServiceKey = null;
+      this.expandedOkdId = null;
+      this.expandedVmId = null;
+      this.form = {};
+      this._syncUrlReplace();
+    },
+
+    onFiltersChanged() {
+      // Лёгкая нормализация, чтобы URL оставался аккуратным.
+      this.svcFilterProduct = String(this.svcFilterProduct || '');
+      this.svcFilterName = String(this.svcFilterName || '');
+      this.okdFilterProduct = String(this.okdFilterProduct || '');
+      this.okdFilterEnv = String(this.okdFilterEnv || '');
+      this.vmFilterProduct = String(this.vmFilterProduct || '');
+      this.vmFilterEnv = String(this.vmFilterEnv || '');
+      this.catFilterInfra = String(this.catFilterInfra || '');
+      this.catFilterCode = String(this.catFilterCode || '');
+      this.ruleFilterInfra = String(this.ruleFilterInfra || '');
+      this.ruleFilterName = String(this.ruleFilterName || '');
+      this.ruleFilterMetric = String(this.ruleFilterMetric || '');
+      this.thrFilter = String(this.thrFilter || '');
+      this.tagFilter = String(this.tagFilter || '');
+      this._syncUrlReplace();
     },
 
     get filteredTags() {
@@ -2895,6 +3342,7 @@ function pageConfig() {
     },
 
     async load() {
+      this._restoreFromUrl();
       this.err = '';
       this.svcFieldErr = {};
       this.editingOkdId = null;
@@ -2914,7 +3362,9 @@ function pageConfig() {
       this.vmMetrics = {};
       this.svcMetrics = {};
       try {
-        const [p, e, s, okd, vm, c, r, thr, pec, dHandlers, dAgg, dInfra, tags] = await Promise.all([
+        // Важно: часть справочников (например /tags) не критична для работы базовых вкладок.
+        // Если такой эндпоинт временно недоступен — не блокируем загрузку всей конфигурации.
+        const [p, e, s, okd, vm, c, r, thr, pec, dHandlers, dAgg, dInfra] = await Promise.all([
           get('/product/'), get('/environment/'), get('/service/'),
           get('/okd/'), get('/virtual-machine/'),
           get('/metric-catalog/'), get('/recommendation-rules/'),
@@ -2923,7 +3373,6 @@ function pageConfig() {
           get('/dict/handler-types'),
           get('/dict/aggregation-policies'),
           get('/dict/infra-types'),
-          get('/tags'),
         ]);
         this.products = p; this.envs = e; this.services = s;
         this.okdRows = okd; this.vmRows = vm;
@@ -2933,7 +3382,13 @@ function pageConfig() {
         this.dictHandlerTypes = dHandlers || [];
         this.dictAggregationPolicies = dAgg || [];
         this.dictInfraTypes = dInfra || [];
-        this.tags = Array.isArray(tags) ? tags : [];
+        try {
+          const tags = await get('/tags');
+          this.tags = Array.isArray(tags) ? tags : [];
+        } catch (e) {
+          console.warn('config: /tags недоступен, продолжаем без тэгов', e);
+          this.tags = [];
+        }
       } catch (e) {
         console.error(e);
         this.err = 'Не удалось загрузить конфигурацию: ' + (e.message || String(e));
@@ -2943,9 +3398,11 @@ function pageConfig() {
     selectTag(t) {
       if (!t) {
         this.selectedTagId = null;
+        this._syncUrlReplace();
         return;
       }
       this.selectedTagId = t.id;
+      this._syncUrlReplace();
     },
 
     async addTagFromFilter() {
@@ -3901,7 +4358,7 @@ function pageCollectors() {
       try {
         const d = new Date(iso);
         if (Number.isNaN(d.getTime())) return iso;
-        return d.toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
+        return d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
       } catch (_) { return iso; }
     },
     fmtDate(d) {

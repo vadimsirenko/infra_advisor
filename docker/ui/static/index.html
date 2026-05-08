@@ -136,27 +136,27 @@
             <div class="analyze-filters">
               <div class="filter-group">
                 <label class="filter-label">С даты</label>
-                <input type="date" class="cf-input" x-model="fromDate">
+                <input type="date" class="cf-input" x-model="fromDate" x-ref="dashFromDate">
               </div>
               <div class="filter-group">
                 <label class="filter-label">По дату</label>
-                <input type="date" class="cf-input" x-model="toDate">
+                <input type="date" class="cf-input" x-model="toDate" x-ref="dashToDate">
               </div>
               <div class="filter-group">
                 <label class="filter-label">Продукт</label>
-                <select class="cf-select" x-model="filterProduct" @change="onProductChange()">
+                <select class="cf-select" x-model="filterProduct" x-ref="dashProduct" @change="onProductChange()">
                   <option value="">Выберите</option>
                   <template x-for="p in products" :key="p.id">
-                    <option :value="p.id" x-text="p.name"></option>
+                    <option :value="String(p.id)" x-text="p.name"></option>
                   </template>
                 </select>
               </div>
               <div class="filter-group">
                 <label class="filter-label">Контур</label>
-                <select class="cf-select" x-model="filterEnv" :disabled="!envEnabled" @change="onEnvChange()">
+                <select class="cf-select" x-model="filterEnv" x-ref="dashEnv" :disabled="!envEnabled" @change="onEnvChange()">
                   <option value="">Выберите</option>
                   <template x-for="e in envs" :key="e.id">
-                    <option :value="e.id" x-text="e.name"></option>
+                    <option :value="String(e.id)" x-text="e.name"></option>
                   </template>
                 </select>
               </div>
@@ -172,19 +172,19 @@
                   </button>
                   <div class="combo-multi__menu" x-show="open && infraEnabled" x-transition>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="okd" x-model="filterInfras">
+                      <input type="checkbox" value="okd" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>OKD namespace</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="vm" x-model="filterInfras">
+                      <input type="checkbox" value="vm" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>VM</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="okd_container" x-model="filterInfras">
+                      <input type="checkbox" value="okd_container" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>OKD контейнеры</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="docker" x-model="filterInfras">
+                      <input type="checkbox" value="docker" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>Docker</span>
                     </label>
                   </div>
@@ -350,28 +350,28 @@
             <div class="analyze-filters">
               <div class="filter-group">
                 <label class="filter-label">С даты</label>
-                <input type="date" class="cf-input" x-model="fromDate">
+                <input type="date" class="cf-input" x-model="fromDate" x-ref="rmFromDate">
               </div>
               <div class="filter-group">
                 <label class="filter-label">По дату</label>
-                <input type="date" class="cf-input" x-model="toDate">
+                <input type="date" class="cf-input" x-model="toDate" x-ref="rmToDate">
               </div>
               <div class="filter-group">
                 <label class="filter-label">Продукт</label>
-                <select class="cf-select" x-model="filterProduct" @change="onProductChange()">
+                <select class="cf-select" x-model="filterProduct" x-ref="rmProduct" @change="onProductChange()">
                   <option value="">Все продукты</option>
                   <template x-for="p in products" :key="p.id">
-                    <option :value="p.id" x-text="p.name"></option>
+                    <option :value="String(p.id)" x-text="p.name"></option>
                   </template>
                 </select>
               </div>
               <div class="filter-group">
                 <label class="filter-label">Контур</label>
-                <select class="cf-select" x-model="filterEnv" :disabled="!envEnabled" @change="onEnvChange()"
+                <select class="cf-select" x-model="filterEnv" x-ref="rmEnv" :disabled="!envEnabled" @change="onEnvChange()"
                         :title="envEnabled ? '' : 'Сначала выберите продукт'">
                   <option value="">Все контуры</option>
                   <template x-for="e in envs" :key="e.id">
-                    <option :value="e.id" x-text="e.name"></option>
+                    <option :value="String(e.id)" x-text="e.name"></option>
                   </template>
                 </select>
               </div>
@@ -387,19 +387,19 @@
                   </button>
                   <div class="combo-multi__menu" x-show="open && infraEnabled" x-transition>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="okd" x-model="filterInfras">
+                      <input type="checkbox" value="okd" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>OKD namespace</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="vm" x-model="filterInfras">
+                      <input type="checkbox" value="vm" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>VM</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="okd_container" x-model="filterInfras">
+                      <input type="checkbox" value="okd_container" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>OKD контейнеры</span>
                     </label>
                     <label class="combo-multi__item">
-                      <input type="checkbox" value="docker" x-model="filterInfras">
+                      <input type="checkbox" value="docker" x-model="filterInfras" @change="onFiltersChanged()">
                       <span>Docker</span>
                     </label>
                   </div>
@@ -407,7 +407,7 @@
               </div>
               <div class="filter-group filter-group--row">
                 <label class="filter-label rm-check">
-                  <input type="checkbox" x-model="onlyWithRecommendations">
+                  <input type="checkbox" x-model="onlyWithRecommendations" @change="onFiltersChanged()">
                   <span>Только с рекомендациями</span>
                 </label>
               </div>
@@ -537,19 +537,19 @@
           <!-- Фильтры (на один меньше: только продукт + контур) -->
           <div class="filter-row">
             <select class="cf-select" x-model="filterProduct"
-                    @change="filterProduct=''+$event.target.value; filterEnv=''; applyFilter()">
+                    @change="onProductChange($event.target.value)">
               <option value="">Все продукты</option>
               <template x-for="p in products" :key="p.id">
-                <option :value="p.id" x-text="p.name"></option>
+                <option :value="String(p.id)" x-text="p.name"></option>
               </template>
             </select>
             <template x-if="tab!=='apps'">
               <select class="cf-select" x-model="filterEnv"
                       :disabled="!filterProduct"
-                      @change="filterEnv=''+$event.target.value; applyFilter()">
+                      @change="onEnvChange($event.target.value)">
                 <option value="">Все контуры</option>
                 <template x-for="e in envs" :key="e.id">
-                  <option :value="e.id" x-text="e.name"></option>
+                  <option :value="String(e.id)" x-text="e.name"></option>
                 </template>
               </select>
             </template>
@@ -622,7 +622,7 @@
 
           <!-- Шапка страницы -->
           <div class="page-header">
-            <button class="btn-back" @mousedown.prevent="$store.nav.go('services')">← Назад</button>
+            <button class="btn-back" @mousedown.prevent="window.history.back()">← Назад</button>
             <h1 class="page-title" x-text="service ? service.code : 'Карточка ресурса'"></h1>
             <span class="badge-infra" x-text="service?.infra_type || ''"></span>
             <span x-show="service?.infra_type==='okd_container' && service?.replic_count!=null"
@@ -1139,7 +1139,7 @@
                 @change="onProductChanged($event.target.value)">
                 <option value="">Все</option>
                 <template x-for="p in products" :key="p.id">
-                  <option :value="p.id" x-text="p.name"></option>
+                  <option :value="String(p.id)" x-text="p.name"></option>
                 </template>
               </select>
             </div>
@@ -1150,7 +1150,7 @@
                 @change="onEnvChanged($event.target.value)">
                 <option value="">Все</option>
                 <template x-for="e in envs" :key="e.id">
-                  <option :value="e.id" x-text="e.name"></option>
+                  <option :value="String(e.id)" x-text="e.name"></option>
                 </template>
               </select>
             </div>
@@ -1745,7 +1745,7 @@
           <div class="tabs">
             <template x-for="t in tabs" :key="t.id">
               <button class="tab-btn" :class="{'tab-btn--active': tab===t.id}"
-                      @mousedown.prevent="tab=t.id; editingId=null; editingServiceKey=null; expandedOkdId=null; expandedVmId=null; form={}">
+                      @mousedown.prevent="onTabChanged(t.id)">
                 <span x-text="t.label"></span>
               </button>
             </template>
@@ -2010,7 +2010,8 @@
                   <div class="tags-filter">
                     <input class="cf-input tags-filter__input"
                            placeholder="Фильтр по коду…"
-                           x-model="tagFilter">
+                           x-model="tagFilter"
+                           @input="onFiltersChanged()">
                     <button type="button"
                             class="btn btn-primary tags-filter__add"
                             x-show="tagFilter.trim() && filteredTags.length===0"
@@ -2269,18 +2270,19 @@
             </div>
             <div class="tab-toolbar tab-toolbar--filters">
               <div class="cfg-filters">
-                <select class="cf-select" x-model="svcFilterProduct" style="min-width:160px">
+                <select class="cf-select" x-model="svcFilterProduct" style="min-width:160px" @change="onFiltersChanged()">
                   <option value="">Все продукты</option>
                   <template x-for="p in products" :key="p.id">
-                    <option :value="p.id" x-text="p.name"></option>
+                    <option :value="String(p.id)" x-text="p.name"></option>
                   </template>
                 </select>
                 <input class="cf-input" x-model="svcFilterName"
-                       placeholder="Поиск по коду / имени…" style="min-width:200px">
+                       placeholder="Поиск по коду / имени…" style="min-width:200px"
+                       @input="onFiltersChanged()">
                 <span class="cfg-filter-count" x-text="filteredConfigServices.length + ' из ' + services.length"></span>
                 <button class="btn btn-sm"
                         x-show="svcFilterProduct || svcFilterName"
-                        @mousedown.prevent="svcFilterProduct=''; svcFilterName=''">
+                        @mousedown.prevent="svcFilterProduct=''; svcFilterName=''; onFiltersChanged()">
                   ✕ Сбросить
                 </button>
               </div>
@@ -2453,21 +2455,21 @@
           <div x-show="tab==='okd'">
             <div class="tab-toolbar tab-toolbar--filters" style="flex-wrap:wrap;gap:10px">
               <div class="cfg-filters">
-                <select class="cf-select" x-model="okdFilterProduct" style="min-width:160px">
+                <select class="cf-select" x-model="okdFilterProduct" style="min-width:160px" @change="onFiltersChanged()">
                   <option value="">Все продукты</option>
                   <template x-for="p in products" :key="'okdf-'+p.id">
-                    <option :value="p.id" x-text="p.name"></option>
+                    <option :value="String(p.id)" x-text="p.name"></option>
                   </template>
                 </select>
-                <select class="cf-select" x-model="okdFilterEnv" style="min-width:140px">
+                <select class="cf-select" x-model="okdFilterEnv" style="min-width:140px" @change="onFiltersChanged()">
                   <option value="">Все контуры</option>
                   <template x-for="e in envs" :key="'okde-'+e.id">
-                    <option :value="e.id" x-text="e.name"></option>
+                    <option :value="String(e.id)" x-text="e.name"></option>
                   </template>
                 </select>
                 <span class="cfg-filter-count" x-text="filteredOkdRows.length + ' из ' + okdRows.length"></span>
                 <button class="btn btn-sm" x-show="okdFilterProduct || okdFilterEnv"
-                        @mousedown.prevent="okdFilterProduct=''; okdFilterEnv=''">✕ Сбросить</button>
+                        @mousedown.prevent="okdFilterProduct=''; okdFilterEnv=''; onFiltersChanged()">✕ Сбросить</button>
               </div>
               <button type="button" class="btn btn-primary btn-sm" :class="showNewOkdForm ? 'btn-ok' : ''"
                       @mousedown.prevent="showNewOkdForm = !showNewOkdForm">
@@ -2679,21 +2681,21 @@
           <div x-show="tab==='vms'">
             <div class="tab-toolbar tab-toolbar--filters" style="flex-wrap:wrap;gap:10px">
               <div class="cfg-filters">
-                <select class="cf-select" x-model="vmFilterProduct" style="min-width:160px">
+                <select class="cf-select" x-model="vmFilterProduct" style="min-width:160px" @change="onFiltersChanged()">
                   <option value="">Все продукты</option>
                   <template x-for="p in products" :key="'vmfp-'+p.id">
-                    <option :value="p.id" x-text="p.name"></option>
+                    <option :value="String(p.id)" x-text="p.name"></option>
                   </template>
                 </select>
-                <select class="cf-select" x-model="vmFilterEnv" style="min-width:140px">
+                <select class="cf-select" x-model="vmFilterEnv" style="min-width:140px" @change="onFiltersChanged()">
                   <option value="">Все контуры</option>
                   <template x-for="e in envs" :key="'vmfe-'+e.id">
-                    <option :value="e.id" x-text="e.name"></option>
+                    <option :value="String(e.id)" x-text="e.name"></option>
                   </template>
                 </select>
                 <span class="cfg-filter-count" x-text="filteredVmRows.length + ' из ' + vmRows.length"></span>
                 <button class="btn btn-sm" x-show="vmFilterProduct || vmFilterEnv"
-                        @mousedown.prevent="vmFilterProduct=''; vmFilterEnv=''">✕ Сбросить</button>
+                        @mousedown.prevent="vmFilterProduct=''; vmFilterEnv=''; onFiltersChanged()">✕ Сбросить</button>
               </div>
               <button type="button" class="btn btn-primary btn-sm" :class="showNewVmForm ? 'btn-ok' : ''"
                       @mousedown.prevent="showNewVmForm = !showNewVmForm">
@@ -2919,7 +2921,7 @@
               <button class="btn btn-primary" :disabled="editingId==='new'"
                       @mousedown.prevent="startNew({infra_type:'okd_container',aggregation:'max',handler_type:'prometheus',metric_coeff:1})">+ Добавить метрику</button>
               <div class="cfg-filters">
-                <select class="cf-select" x-model="catFilterInfra" style="min-width:140px">
+                <select class="cf-select" x-model="catFilterInfra" style="min-width:140px" @change="onFiltersChanged()">
                   <option value="">Все типы</option>
                   <option value="okd">okd (namespace)</option>
                   <option value="okd_container">okd_container (containers)</option>
@@ -2928,11 +2930,12 @@
                   <option value="keycloak">keycloak</option>
                 </select>
                 <input class="cf-input" x-model="catFilterCode"
-                       placeholder="Поиск по коду…" style="min-width:180px">
+                       placeholder="Поиск по коду…" style="min-width:180px"
+                       @input="onFiltersChanged()">
                 <span class="cfg-filter-count" x-text="filteredCatalog.length + ' из ' + catalog.length"></span>
                 <button class="btn btn-sm"
                         x-show="catFilterInfra || catFilterCode"
-                        @mousedown.prevent="catFilterInfra=''; catFilterCode=''">✕ Сбросить</button>
+                        @mousedown.prevent="catFilterInfra=''; catFilterCode=''; onFiltersChanged()">✕ Сбросить</button>
               </div>
             </div>
             <div class="card catalog-table-wrap">
@@ -3188,7 +3191,7 @@
                 + Добавить правило
               </button>
               <div class="cfg-filters">
-                <select class="cf-select" x-model="ruleFilterInfra" style="min-width:130px">
+                <select class="cf-select" x-model="ruleFilterInfra" style="min-width:130px" @change="onFiltersChanged()">
                   <option value="">Все типы</option>
                   <option value="okd">okd (namespace)</option>
                   <option value="okd_container">okd_container (containers)</option>
@@ -3197,13 +3200,15 @@
                   <option value="keycloak">keycloak</option>
                 </select>
                 <input class="cf-input" x-model="ruleFilterName"
-                       placeholder="Поиск по названию…" style="min-width:180px">
+                       placeholder="Поиск по названию…" style="min-width:180px"
+                       @input="onFiltersChanged()">
                 <input class="cf-input" x-model="ruleFilterMetric"
-                       placeholder="Метрика в формуле (CPU_USAGE…)" style="min-width:200px">
+                       placeholder="Метрика в формуле (CPU_USAGE…)" style="min-width:200px"
+                       @input="onFiltersChanged()">
                 <span class="cfg-filter-count" x-text="filteredRules.length + ' из ' + rules.length"></span>
                 <button class="btn btn-sm"
                         x-show="ruleFilterInfra || ruleFilterName || ruleFilterMetric"
-                        @mousedown.prevent="ruleFilterInfra=''; ruleFilterName=''; ruleFilterMetric=''">✕ Сбросить</button>
+                        @mousedown.prevent="ruleFilterInfra=''; ruleFilterName=''; ruleFilterMetric=''; onFiltersChanged()">✕ Сбросить</button>
               </div>
             </div>
 
@@ -3476,11 +3481,12 @@
             <div class="tab-toolbar tab-toolbar--filters">
               <div class="cfg-filters">
                 <input class="cf-input" x-model="thrFilter"
-                       placeholder="Поиск по коду/названию/описанию…" style="min-width:320px">
+                       placeholder="Поиск по коду/названию/описанию…" style="min-width:320px"
+                       @input="onFiltersChanged()">
                 <span class="cfg-filter-count" x-text="filteredThresholds.length + ' из ' + thresholds.length"></span>
                 <button class="btn btn-sm"
                         x-show="thrFilter"
-                        @mousedown.prevent="thrFilter=''">✕ Сбросить</button>
+                        @mousedown.prevent="thrFilter=''; onFiltersChanged()">✕ Сбросить</button>
               </div>
             </div>
 
