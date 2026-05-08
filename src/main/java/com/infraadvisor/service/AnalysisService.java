@@ -574,8 +574,17 @@ public class AnalysisService {
                         .filter(r -> ruleInfraMatchesService(r.getInfraType(), infra))
                         .filter(r -> tagsIntersect(resourceTags, ruleTagsById.getOrDefault(r.getId(), Set.of())))
                         .toList();
+        List<WindowReq> windowReqs = new ArrayList<>(collectWindowReqs(rules));
+        // UI показывает «как считали» не только по переменным из формулы, но и по справочным агрегатам
+        // (например MemUsed_peak_30d = VM_MEM_USED__MAX__W30). Если правило не использует такую переменную,
+        // она не попадёт в wctx и в formula_context будет null. Добавляем нужные окна принудительно.
+        if (InfraTypeCodes.VM.equals(infra)) {
+            windowReqs.add(new WindowReq("VM_MEM_USED", 30, AnalysisWindowAggregationLoader.Agg.MAX, "VM_MEM_USED__MAX__W30"));
+            windowReqs.add(new WindowReq("VM_MEM_TOTAL", 30, AnalysisWindowAggregationLoader.Agg.MAX, "VM_MEM_TOTAL__MAX__W30"));
+        }
+
         Map<String, WindowValue> wctx =
-                windowAggregationLoader.loadForCollectTarget(endDay, ctId, infra, collectWindowReqs(rules));
+                windowAggregationLoader.loadForCollectTarget(endDay, ctId, infra, windowReqs);
         for (var e : wctx.entrySet()) {
             if (e.getKey() != null && e.getValue() != null && e.getValue().value() != null) {
                 ctx.put(e.getKey(), e.getValue().value());
@@ -595,6 +604,15 @@ public class AnalysisService {
             for (String k : used) {
                 if (ctx.containsKey(k)) {
                     fctx.add(new FormulaContextEntry(k, round6(ctx.get(k))));
+                }
+            }
+            // Для UI-объяснений иногда нужны «справочные» переменные, которые не входят в формулу.
+            // Например, MemUsed_peak_30d = VM_MEM_USED__MAX__W30 нужен для вывода "как считали" по RAM.
+            if (InfraTypeCodes.VM.equals(infra) && "R-VM-RAM-UP-01".equals(rule.getMethodologyCode())) {
+                for (String extra : List.of("VM_MEM_USED__MAX__W30", "VM_MEM_TOTAL__MAX__W30")) {
+                    if (used.contains(extra)) continue;
+                    if (!ctx.containsKey(extra)) continue;
+                    fctx.add(new FormulaContextEntry(extra, round6(ctx.get(extra))));
                 }
             }
             String desc =
