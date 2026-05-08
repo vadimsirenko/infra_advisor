@@ -80,10 +80,10 @@ public class FindContainersDiscoveryIT extends PostgresIntegrationTestBase {
                                 200,
                                 """
                                 {"status":"success","data":{"resultType":"matrix","result":[
-                                  {"metric":{"namespace":"ns-dev","pod":"p1","container":"new-svc"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"p2","container":"new-svc"},"values":[["100","1"]]}
+                                  {"metric":{"namespace":"%s","pod":"p1","container":"new-svc"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"p2","container":"new-svc"},"values":[["100","1"]]}
                                 ]}}
-                                """));
+                                """.formatted(ctx.namespace, ctx.namespace)));
 
         ResponseEntity<MetricLoadResult> resp =
                 rest.postForEntity("/metric/load", request(ctx.okdMetricId, ctx.okdCtId), MetricLoadResult.class);
@@ -124,12 +124,12 @@ public class FindContainersDiscoveryIT extends PostgresIntegrationTestBase {
                                 200,
                                 """
                                 {"status":"success","data":{"resultType":"matrix","result":[
-                                  {"metric":{"namespace":"ns-dev","pod":"p1","container":"svc-a"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"p2","container":"svc-a"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"p9","container":"svc-b"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"pX","container":"POD"},"values":[["100","1"]]}
+                                  {"metric":{"namespace":"%s","pod":"p1","container":"svc-a"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"p2","container":"svc-a"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"p9","container":"svc-b"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"pX","container":"POD"},"values":[["100","1"]]}
                                 ]}}
-                                """));
+                                """.formatted(ctx.namespace, ctx.namespace, ctx.namespace, ctx.namespace)));
 
         ResponseEntity<MetricLoadResult> resp1 =
                 rest.postForEntity("/metric/load", request(ctx.okdMetricId, ctx.okdCtId), MetricLoadResult.class);
@@ -162,11 +162,11 @@ public class FindContainersDiscoveryIT extends PostgresIntegrationTestBase {
                                 200,
                                 """
                                 {"status":"success","data":{"resultType":"matrix","result":[
-                                  {"metric":{"namespace":"ns-dev","pod":"p1","container":"svc-a"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"p2","container":"svc-a"},"values":[["100","1"]]},
-                                  {"metric":{"namespace":"ns-dev","pod":"p3","container":"svc-a"},"values":[["100","1"]]}
+                                  {"metric":{"namespace":"%s","pod":"p1","container":"svc-a"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"p2","container":"svc-a"},"values":[["100","1"]]},
+                                  {"metric":{"namespace":"%s","pod":"p3","container":"svc-a"},"values":[["100","1"]]}
                                 ]}}
-                                """));
+                                """.formatted(ctx.namespace, ctx.namespace, ctx.namespace)));
 
         ResponseEntity<MetricLoadResult> resp2 =
                 rest.postForEntity("/metric/load", request(ctx.okdMetricId, ctx.okdCtId), MetricLoadResult.class);
@@ -190,7 +190,7 @@ public class FindContainersDiscoveryIT extends PostgresIntegrationTestBase {
         assertThat(countOkdPodA).as("Step: okd_pod для svc-a не задублился").isEqualTo(1);
     }
 
-    private record Ctx(int okdMetricId, int okdCtId, int okdId) {}
+    private record Ctx(int okdMetricId, int okdCtId, int okdId, String namespace) {}
 
     private Ctx ctx() {
         Integer okdMetricId =
@@ -203,10 +203,13 @@ public class FindContainersDiscoveryIT extends PostgresIntegrationTestBase {
                         Integer.class);
         Integer okdId =
                 jdbc.queryForObject("SELECT okd_id FROM collect_target WHERE id = ?", Integer.class, okdCtId);
+        String namespace =
+                jdbc.queryForObject("SELECT namespace FROM okd WHERE id = ?", String.class, okdId);
         assertThat(okdMetricId).as("Precondition: в metric_catalog есть FIND_CONTAINERS/okd").isNotNull();
         assertThat(okdCtId).as("Precondition: в fill_data_tests.sql есть collect_target okd").isNotNull();
         assertThat(okdId).as("Precondition: collect_target okd ссылается на okd").isNotNull();
-        return new Ctx(okdMetricId, okdCtId, okdId);
+        assertThat(namespace).as("Precondition: у okd заполнен namespace").isNotBlank();
+        return new Ctx(okdMetricId, okdCtId, okdId, namespace);
     }
 
     private static MetricLoadRequest request(int metricId, int collectTargetId) {

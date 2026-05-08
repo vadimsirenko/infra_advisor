@@ -99,6 +99,43 @@ class ResourceSizingCalculatorTest {
         assertThat(row.cpuAsIs()).isEqualTo(1.5);
     }
 
+    @Test
+    @DisplayName("Контейнер RAM UP (рестарты): R-SVC-RAM-UP-02 даёт не нулевую Δ даже при низком working_set")
+    void containerRamUpRestarts_producesDelta() {
+        Map<String, Double> ctx = new HashMap<>();
+        // As-Is: 512 MiB
+        ctx.put("CPU_LIMITS", 0.0);
+        ctx.put("RAM_LIMITS", 512.0);
+        ctx.put("RAM_LIMITS__MAX__W30", 512.0);
+        // Пик working_set низкий → по usage/t рост не нужен
+        ctx.put("RAM_USAGE__MAX__W30", 10.0);
+        ctx.put("T_mem_target_ratio", 0.75);
+        // Рестарт-множитель
+        ctx.put("K_ram_restart_step", 1.25);
+
+        List<ServiceRecommendation> recs =
+                List.of(
+                        new ServiceRecommendation(
+                                1,
+                                "t",
+                                "R-SVC-RAM-UP-02",
+                                "add_ram",
+                                "",
+                                "x",
+                                List.of(),
+                                "high",
+                                7,
+                                7,
+                                List.of(),
+                                ""));
+
+        ResourceSizingRow row =
+                ResourceSizingCalculator.okdContainer(ctx, recs, "p", "P", 1, "c", "svc", 30);
+        // 512 * 1.25 = 640 MiB => +128 MiB => +0.125 GiB, округление контейнеров в row() до 2 знаков
+        assertThat(row.ramDelta()).isGreaterThan(0.0);
+        assertThat(row.ramToBe()).isGreaterThan(row.ramAsIs());
+    }
+
     @ParameterizedTest(name = "VM CPU DOWN: asIs={0}, peak={1} => toBeExact={2}, deltaOut={3}")
     @CsvSource({
         // peak/t dominates, safe-step smaller
@@ -366,6 +403,42 @@ class ResourceSizingCalculatorTest {
         // safe-step dominates: ceil(100000*0.85)=85000 MiB
         assertThat(row.ramToBeExact()).isEqualTo(85000.0 / 1024.0);
         assertThat(row.ramToBe()).isEqualTo(row.ramAsIs() + row.ramDelta());
+    }
+
+    @Test
+    @DisplayName("Контейнер: даунсайз с blocked_by не меняет To-Be (как у VM gate)")
+    void okdContainer_ramDown_blockedBy_ignoresDownsizeInSizing() {
+        Map<String, Double> ctx = new HashMap<>();
+        ctx.put("CPU_LIMITS", 1.0);
+        ctx.put("RAM_LIMITS", 8192.0);
+        ctx.put("FS_LIMIT", 1e9);
+        ctx.put("CPU_USAGE__MAX__W30", 0.1);
+        ctx.put("RAM_USAGE__MAX__W30", 4000.0);
+        ctx.put("FS_USAGE__MAX__W30", 1e6);
+        ctx.put("T_cpu_target_ratio", 0.7);
+        ctx.put("T_mem_target_ratio", 0.75);
+        ctx.put("T_disk_target_ratio", 0.7);
+
+        List<ServiceRecommendation> recs =
+                List.of(
+                        new ServiceRecommendation(
+                                1,
+                                "t",
+                                "R-SVC-RAM-DOWN-01",
+                                "reduce_ram",
+                                "",
+                                "x",
+                                List.of(),
+                                "low",
+                                5,
+                                30,
+                                List.of("R-DATA-INCOMPLETE"),
+                                "мало данных"));
+
+        ResourceSizingRow row = ResourceSizingCalculator.okdContainer(ctx, recs, "p", "P", 1, "c", "svc", 99);
+        // У контейнера exact-поля в DTO не заполняются — сравниваем отображаемые GiB.
+        assertThat(row.ramToBe()).isEqualTo(row.ramAsIs());
+        assertThat(row.ramDelta()).isEqualTo(0.0);
     }
 
     @Test

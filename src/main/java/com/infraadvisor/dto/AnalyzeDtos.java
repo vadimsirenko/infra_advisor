@@ -63,11 +63,21 @@ public class AnalyzeDtos {
             Integer environmentId,
             List<ServiceRecommendation> recommendations,
             double loadScore,
-            boolean hasIssues) {}
+            boolean hasIssues,
+            /**
+             * As-Is / To-Be / Δ для карточки контейнера: считается из того же {@code ctx} и списка
+             * {@code recommendations}, что и левая колонка (без второго запроса в «Управление ресурсами»).
+             */
+            ResourceSizingRow sizingRow) {}
 
     /**
-     * Запрос таблицы sizing. Даты обязательны; продукт и контур — нет ({@code null} = без ограничения). Типы инфры
-     * {@code null} — все типы.
+     * Запрос таблицы sizing.
+     *
+     * <p>Если {@code useLatestAnalysisSnapshots=true}, для VM/OKD берётся последний успешный снапшот по каждому
+     * объекту (даты в запросе игнорируются). Для контейнеров при этом используется скользящее окно по умолчанию
+     * на сервере (см. {@link com.infraadvisor.service.AnalysisService#resourceManagement}).
+     *
+     * <p>Если {@code useLatestAnalysisSnapshots} не задан или {@code false} — {@code fromTs}/{@code toTs} обязательны.
      */
     public record ResourceManagementRequest(
             String fromTs,
@@ -75,7 +85,52 @@ public class AnalyzeDtos {
             Integer productId,
             Integer environmentId,
             List<String> infraTypes,
-            Boolean onlyWithRecommendations) {}
+            Boolean onlyWithRecommendations,
+            Boolean useLatestAnalysisSnapshots) {}
+
+    /** Результат «живого» анализа ресурса без записи в снапшот (карточка: другой период по кнопке «Обновить»). */
+    public record ResourceAnalysisPreviewResult(
+            String infraType,
+            Integer okdId,
+            Integer virtualMachineId,
+            Integer collectTargetId,
+            List<ServiceRecommendation> recommendations,
+            double loadScore,
+            boolean hasIssues,
+            ResourceSizingRow sizingRow) {
+
+        public ResourceAnalysisPreviewResult {
+            recommendations = recommendations == null ? List.of() : List.copyOf(recommendations);
+        }
+    }
+
+    /** Запуск сводки дашборда: снапшоты VM/OKD + при необходимости контейнерный анализ с окном по умолчанию на сервере. */
+    public record DashboardAnalysisRunRequest(Integer productId, Integer environmentId, List<String> infraTypes) {}
+
+    /**
+     * Одна карточка дашборда (тот же смысл полей, что собирает фронт из /analyze и снапшотов).
+     *
+     * <p>{@code kind}: {@code container} или {@code resource}.
+     */
+    public record DashboardAnalysisCard(
+            String kind,
+            String cardKey,
+            String infraType,
+            Integer productId,
+            Integer environmentId,
+            String titleCode,
+            String titleName,
+            Integer serviceId,
+            String resourceType,
+            Integer resourceId,
+            double loadScore,
+            boolean hasIssues,
+            List<ServiceRecommendation> recommendations) {
+
+        public DashboardAnalysisCard {
+            recommendations = recommendations == null ? List.of() : List.copyOf(recommendations);
+        }
+    }
 
     /**
      * Одна строка: CPU в ядрах; RAM и HDD в GiB (1024-based), для контейнера HDD — ephemeral storage.

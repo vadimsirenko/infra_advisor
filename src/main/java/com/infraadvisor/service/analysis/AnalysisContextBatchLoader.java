@@ -21,6 +21,53 @@ public class AnalysisContextBatchLoader {
 
     public record PecContext(Integer productId, Integer environmentId) {}
 
+    /**
+     * Тот же алгоритм, что {@code GET /collect-target/resolve} для {@code okd_container}: по контейнеру и
+     * паре продукт/контур находим единственный таргет сбора. Нужен, чтобы анализ и sizing не смешивали метрики
+     * разных OKD при одном {@code container.id}.
+     */
+    public Integer resolveOkdContainerCollectTargetId(
+            int containerId, Integer productId, Integer environmentId) {
+        if (productId == null || environmentId == null) {
+            return null;
+        }
+        Integer okdResolved =
+                jdbc.query(
+                                """
+                                SELECT op.okd_id
+                                FROM okd_pod op
+                                JOIN okd o ON o.id = op.okd_id
+                                JOIN product_environment pe ON pe.id = o.product_environment_id
+                                WHERE op.container_id = ?
+                                  AND pe.product_id = ?
+                                  AND pe.environment_id = ?
+                                ORDER BY op.id DESC
+                                LIMIT 1
+                                """,
+                                (rs, i) -> (Integer) rs.getObject(1),
+                                containerId,
+                                productId,
+                                environmentId)
+                        .stream()
+                        .findFirst()
+                        .orElse(null);
+        if (okdResolved == null) {
+            return null;
+        }
+        return jdbc.query(
+                        """
+                        SELECT id FROM collect_target
+                        WHERE infra_type = 'okd_container' AND okd_id = ? AND container_id = ?
+                        LIMIT 1
+                        """,
+                        (rs, i) -> (Integer) rs.getObject(1),
+                        okdResolved,
+                        containerId)
+                .stream()
+                .findFirst()
+                .orElse(null);
+    }
+
     public Map<Integer, PecContext> loadPecContextBatch(List<Integer> serviceIds) {
         if (serviceIds.isEmpty()) {
             return Map.of();

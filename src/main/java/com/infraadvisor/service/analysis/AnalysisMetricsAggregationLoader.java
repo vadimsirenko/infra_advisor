@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -27,10 +26,16 @@ public class AnalysisMetricsAggregationLoader {
 
     public record AggRow(int serviceId, int metricId, String metricCode, String aggregation, Double aggValue) {}
 
+    /**
+     * Агрегаты «точечных» метрик контейнеров OKD за период. Фильтр по {@code metric_date} (как у окон правил и
+     * {@link #loadAggregatedForCollectTarget}), а не по {@code ts} — иначе список рекомендаций и окна расходятся.
+     */
     public List<AggRow> loadAggregated(Instant from, Instant to, List<Integer> serviceIds) {
         if (serviceIds.isEmpty()) {
             return List.of();
         }
+        LocalDate fromDay = from.atZone(ZoneOffset.UTC).toLocalDate();
+        LocalDate toDay = to.atZone(ZoneOffset.UTC).toLocalDate();
         String sql =
                 """
                 WITH enabled AS (
@@ -39,7 +44,7 @@ public class AnalysisMetricsAggregationLoader {
                            mc.code AS metric_code,
                            COALESCE(mc.aggregation, 'max') AS aggregation,
                            m.value,
-                           m.ts,
+                           m.metric_date,
                            GREATEST(COALESCE(NULLIF(mc.metric_coeff, 0), 1), 1) AS coeff_div
                     FROM metrics m
                     JOIN collect_target ct ON ct.id = m.collect_target_id
@@ -47,7 +52,7 @@ public class AnalysisMetricsAggregationLoader {
                     LEFT JOIN container_collect_config mcc
                            ON mcc.container_id = ct.container_id
                           AND mcc.metric_id  = m.metric_id
-                    WHERE m.ts >= ? AND m.ts <= ?
+                    WHERE m.metric_date >= ? AND m.metric_date <= ?
                       AND ct.container_id = ANY (?::int4[])
                       AND ct.infra_type = 'okd_container'
                       AND (mcc.id IS NULL OR mcc.enabled = TRUE)
@@ -75,7 +80,7 @@ public class AnalysisMetricsAggregationLoader {
                            (value / coeff_div) AS agg_value
                     FROM enabled
                     WHERE aggregation = 'last'
-                    ORDER BY container_id, metric_id, ts DESC
+                    ORDER BY container_id, metric_id, metric_date DESC
                 )
                 SELECT container_id,
                        metric_id,
@@ -95,7 +100,7 @@ public class AnalysisMetricsAggregationLoader {
                 """;
 
         return jdbc.query(
-                con -> prepareAggStatement(con, sql, from, to, serviceIds),
+                con -> prepareAggStatement(con, sql, fromDay, toDay, serviceIds),
                 (rs, rowNum) ->
                         new AggRow(
                                 rs.getInt("container_id"),
@@ -182,10 +187,11 @@ public class AnalysisMetricsAggregationLoader {
     }
 
     private static PreparedStatement prepareAggStatement(
-            Connection con, String sql, Instant from, Instant to, List<Integer> serviceIds) throws SQLException {
+            Connection con, String sql, LocalDate fromDay, LocalDate toDay, List<Integer> serviceIds)
+            throws SQLException {
         PreparedStatement ps = con.prepareStatement(sql);
-        ps.setTimestamp(1, Timestamp.from(from));
-        ps.setTimestamp(2, Timestamp.from(to));
+        ps.setDate(1, Date.valueOf(fromDay));
+        ps.setDate(2, Date.valueOf(toDay));
         ps.setArray(3, con.createArrayOf("int4", serviceIds.toArray()));
         return ps;
     }

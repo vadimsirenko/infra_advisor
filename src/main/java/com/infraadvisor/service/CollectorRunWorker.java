@@ -108,6 +108,7 @@ public class CollectorRunWorker {
                         SELECT id
                         FROM collector_run_log
                         WHERE status = 'queued'
+                          AND task_type = 'metrics'
                         ORDER BY started_at
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1

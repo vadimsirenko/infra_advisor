@@ -20,6 +20,10 @@ public class CollectorRunLog {
     @Column(name = "collector_type", nullable = false, length = 32)
     private String collectorType;
 
+    /** Тип задания: metrics (сбор метрик) или analysis (пересчёт анализа). */
+    @Column(name = "task_type", nullable = false, length = 16)
+    private String taskType = "metrics";
+
     @Column(name = "trigger_source", nullable = false, length = 16)
     private String triggerSource = "cli";
 
@@ -92,6 +96,14 @@ public class CollectorRunLog {
 
     public void setCollectorType(String collectorType) {
         this.collectorType = collectorType;
+    }
+
+    public String getTaskType() {
+        return taskType;
+    }
+
+    public void setTaskType(String taskType) {
+        this.taskType = taskType;
     }
 
     public String getTriggerSource() {

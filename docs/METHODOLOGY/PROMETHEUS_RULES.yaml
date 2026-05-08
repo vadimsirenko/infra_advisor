@@ -596,8 +596,6 @@ groups:
       - alert: RSVCRAMUp01
         expr: |
           max_over_time(ns:svc_mem_workingset_to_limit_ratio[30d]) > 0.85
-          or
-          max_over_time(ns:svc_restarts_per_day[7d]) > 0
         for: 1h
         labels:
           severity: info
@@ -607,9 +605,26 @@ groups:
         annotations:
           summary: "Service memory limit increase candidate"
           description: |
-            Working set is close to memory limit or restarts are observed.
+            Working set is close to memory limit.
             Recommended target formula:
             target_mem_limit = ceil(max_over_time(ns:svc_mem_workingset_bytes[30d]) / 0.75)
+            increase = target_mem_limit - current_mem_limit
+
+      - alert: RSVCRAMUp02Restarts
+        expr: |
+          max_over_time(ns:svc_restarts_per_day[7d]) > 0
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: okd-service
+          rule_id: R-SVC-RAM-UP-02
+        annotations:
+          summary: "Service memory increase: restarts symptom"
+          description: |
+            Restarts are observed (symptom, often OOMKilled).
+            Recommended target formula (conceptual):
+            target_mem_limit = max( ceil(max_over_time(ns:svc_mem_workingset_bytes[30d]) / 0.75), current_mem_limit * 1.25 )
             increase = target_mem_limit - current_mem_limit
 
       - alert: RSVCRAMDown01

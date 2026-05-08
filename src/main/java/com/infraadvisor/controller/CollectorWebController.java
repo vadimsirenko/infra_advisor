@@ -98,6 +98,7 @@ public class CollectorWebController {
 
         Map<String, String> allowed =
                 Map.of(
+                        "task_type", "taskType",
                         "started_at", "startedAt",
                         "status", "status",
                         "completed_at", "completedAt",

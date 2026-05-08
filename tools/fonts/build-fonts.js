@@ -32,23 +32,35 @@ async function main() {
   // Если когда-то имя изменится — скрипт упадёт, и это сразу будет видно.
   const msSource = path.join(msFilesDir, 'material-symbols-outlined-latin-wght-normal.woff2');
 
-  // Список иконок, которые реально используются в текущей статике (docker/ui/static/index.html + app.js).
+  // Лигатуры Material Symbols, которые встречаются в статике (index.html, app.js, модалки).
+  // Если добавили новую иконку — допишите имя сюда и выполните: npm run fonts:build
   const iconLigatures = [
-    'space_dashboard',
-    'dns',
     'badge',
-    'tune',
+    'check_circle',
+    'chevron_left',
+    'chevron_right',
+    'database',
+    'delete_sweep',
+    'dns',
+    'download',
+    'help',
+    'info',
+    'play_arrow',
+    'play_circle',
+    'query_stats',
+    'refresh',
+    'rule',
     'schedule',
     'science',
-    'database',
-    'chevron_right',
-    'chevron_left',
+    'sell',
     'show_chart',
-    'rule',
-    'travel_explore',
-    'play_arrow',
+    'space_dashboard',
+    'table_chart',
+    'table_view',
     'touch_app',
-    'check_circle',
+    'travel_explore',
+    'tune',
+    'warning',
   ];
 
   const msText = iconLigatures.join(' ');

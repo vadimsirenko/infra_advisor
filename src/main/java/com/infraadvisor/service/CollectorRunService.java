@@ -53,6 +53,7 @@ public class CollectorRunService {
 
         CollectorRunLog runLog = new CollectorRunLog();
         runLog.setCollectorType(collector);
+        runLog.setTaskType("metrics");
         runLog.setTriggerSource("ui");
         runLog.setDays((int) days);
         runLog.setDateSliceFrom(fromDate);

@@ -182,17 +182,16 @@ document.addEventListener('alpine:init', () => {
       window.location.hash = this._buildHash(page, pathParts, query);
     },
 
-    goService(id, fromDate, toDate) {
-      // Единая навигация на «Карточка ресурса»
-      this.goResource('container', id, fromDate, toDate);
+    goService(id, fromDate, toDate, ctxQuery) {
+      // Единая навигация на «Карточка ресурса» (даты опциональны — по умолчанию период из снапшота).
+      this.goResource('container', id, fromDate, toDate, ctxQuery);
     },
-    goResource(type, id, fromDate, toDate) {
+    goResource(type, id, fromDate, toDate, ctxQuery) {
       this.resourceType = type;
       this.resourceId = id;
-      this.fromDate  = fromDate || null;
-      this.toDate    = toDate   || null;
-      // Даты кладём и в URL, чтобы ссылка на карточку была “самодостаточной”.
-      const q = {};
+      this.fromDate  = fromDate != null && String(fromDate).trim() !== '' ? String(fromDate).trim() : null;
+      this.toDate    = toDate != null && String(toDate).trim() !== '' ? String(toDate).trim() : null;
+      const q = (ctxQuery && typeof ctxQuery === 'object') ? { ...ctxQuery } : {};
       if (this.fromDate) q.from = this.fromDate;
       if (this.toDate) q.to = this.toDate;
       this.page = 'resource-detail';
@@ -215,10 +214,10 @@ document.addEventListener('alpine:init', () => {
     if (page === 'resource-detail' && parts[1] && parts[2]) {
       nav.resourceType = decodeURIComponent(parts[1]);
       nav.resourceId = decodeURIComponent(parts[2]);
-      // Даты для карточки: берём из URL, иначе оставляем как есть (они могли прийти из предыдущей страницы).
+      // Даты только из URL; иначе сбрасываем (иначе «прилипнут» даты с прошлой карточки).
       const q = nav.query || {};
-      if (q.from) nav.fromDate = q.from;
-      if (q.to) nav.toDate = q.to;
+      nav.fromDate = q.from ? q.from : null;
+      nav.toDate = q.to ? q.to : null;
     }
   };
   parseHash();
@@ -319,14 +318,8 @@ function shell() {
    Dashboard
    ========================================================= */
 function pageDashboard() {
-  const today = new Date().toISOString().slice(0, 10);
-  const ago30 = daysAgo(30).slice(0, 10);
-
   return {
     _restoringFromUrl: false,
-    // Фильтры
-    fromDate: ago30,
-    toDate: today,
     filterProduct: '',
     filterEnv: '',
     // Множественный выбор: Alpine для <select multiple> отдаёт массив.
@@ -378,8 +371,6 @@ function pageDashboard() {
       const q = nav?.query || {};
       this._restoringFromUrl = true;
       this._autoRunFromUrl = (String(q.run || '').trim() === '1');
-      if (q.from) this.fromDate = String(q.from);
-      if (q.to) this.toDate = String(q.to);
       if (q.product != null) this.filterProduct = String(q.product || '');
       if (q.env != null) this.filterEnv = String(q.env || '');
       if (q.infras != null) {
@@ -397,8 +388,6 @@ function pageDashboard() {
         ? this.filterInfras.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
         : [];
       const q = {
-        from: this.fromDate || '',
-        to: this.toDate || '',
         product: this.filterProduct || '',
         env: this.filterEnv || '',
         infras: infras.length ? infras.join(',') : '',
@@ -409,9 +398,6 @@ function pageDashboard() {
     },
 
     onFiltersChanged() {
-      // Нормализация, чтобы URL оставался предсказуемым.
-      this.fromDate = String(this.fromDate || '');
-      this.toDate = String(this.toDate || '');
       this.filterProduct = String(this.filterProduct || '');
       this.filterEnv = String(this.filterEnv || '');
       if (!this.filterProduct) this.filterEnv = '';
@@ -454,8 +440,6 @@ function pageDashboard() {
       // Подтверждаем значения модели и синхронизируем DOM-контролы.
       const fp = String(this.filterProduct || '');
       const fe = String(this.filterEnv || '');
-      const fd = String(this.fromDate || '');
-      const td = String(this.toDate || '');
       this.$nextTick(() => {
         this.$nextTick(async () => {
           applyValuesTwice(
@@ -463,14 +447,10 @@ function pageDashboard() {
             () => {
               this.filterProduct = fp;
               this.filterEnv = fe;
-              this.fromDate = fd;
-              this.toDate = td;
             },
             {
               dashProduct: fp,
               dashEnv: fe,
-              dashFromDate: fd,
-              dashToDate: td,
             },
           );
 
@@ -532,109 +512,43 @@ function pageDashboard() {
         // Если пользователь снял всё — считаем, что он не фильтрует (аналог "Все").
         const effectiveSet = selectedSet.size ? selectedSet : new Set(['okd', 'vm', 'okd_container', 'docker']);
 
-        const bodyBase = {
-          from_ts: this.fromDate + 'T00:00:00',
-          to_ts:   this.toDate   + 'T23:59:59',
-          product_id:     this.filterProduct   ? +this.filterProduct   : null,
-          environment_id: this.filterEnv       ? +this.filterEnv       : null,
+        const body = {
+          product_id: +this.filterProduct,
+          environment_id: +this.filterEnv,
+          infra_types: Array.from(effectiveSet),
         };
-
-        // 1) Контейнеры/сервисы (старый путь): /analyze
-        const serviceInfras = ['okd_container', 'docker', 'keycloak'];
-        const selectedService = serviceInfras.filter(t => effectiveSet.has(t));
-        const needServiceAnalyze = selectedService.length > 0;
-
-        // 2) Ресурсы OKD/VM: /analyze-resource (отдельный эндпоинт)
-        // Чтобы не грузить всё подряд, OKD/VM добавляем при явном выборе типа
-        // или когда задана область (продукт+контур).
-        const hasScope = !!(this.filterProduct && this.filterEnv);
-        const needOkd = effectiveSet.has('okd') && hasScope;
-        const needVm  = effectiveSet.has('vm')  && hasScope;
-
-        const bodyForService =
-          selectedService.length === 1
-            ? { ...bodyBase, infra_type: selectedService[0] }
-            : { ...bodyBase, infra_type: null };
-        const servicePromise = needServiceAnalyze ? post('/analyze', bodyForService) : Promise.resolve([]);
-
-        const okdTargets = needOkd ? (this.okds || []).filter(o => this._scopeMatch(o)) : [];
-        const vmTargets  = needVm  ? (this.vms  || []).filter(v => this._scopeMatch(v)) : [];
-
-        const okdPromises = okdTargets.map(o =>
-          post('/analyze-resource', {
-            from_ts: bodyBase.from_ts,
-            to_ts: bodyBase.to_ts,
-            infra_type: 'okd',
-            okd_id: o.id,
-          }).then(r => ({ okd: o, r }))
-        );
-
-        const vmPromises = vmTargets.map(v =>
-          post('/analyze-resource', {
-            from_ts: bodyBase.from_ts,
-            to_ts: bodyBase.to_ts,
-            infra_type: 'vm',
-            virtual_machine_id: v.id,
-          }).then(r => ({ vm: v, r }))
-        );
-
-        const [serviceResults, okdAnalyzed, vmAnalyzed] = await Promise.all([
-          servicePromise,
-          Promise.all(okdPromises),
-          Promise.all(vmPromises),
-        ]);
-
-        const unified = [];
-
-        for (const s of (serviceResults || [])) {
-          unified.push({
-            kind: 'container',
-            card_key: `svc:${s.service_id}`,
-            infra_type: s.infra_type,
-            product_id: s.product_id,
-            environment_id: s.environment_id,
-            title_code: s.service_code,
-            title_name: s.service_name,
-            service_id: s.service_id,
-            load_score: s.load_score,
-            has_issues: s.has_issues,
-            recommendations: s.recommendations || [],
-          });
-        }
-
-        for (const x of (okdAnalyzed || [])) {
-          unified.push({
+        const cards = await post('/dashboard/analysis-run', body) || [];
+        const unified = (cards || []).map(c => {
+          if (c.kind === 'container') {
+            return {
+              kind: 'container',
+              card_key: c.card_key,
+              infra_type: c.infra_type,
+              product_id: c.product_id,
+              environment_id: c.environment_id,
+              title_code: c.title_code,
+              title_name: c.title_name || '',
+              service_id: c.service_id,
+              load_score: c.load_score,
+              has_issues: c.has_issues,
+              recommendations: c.recommendations || [],
+            };
+          }
+          return {
             kind: 'resource',
-            resource_type: 'okd',
-            resource_id: x.okd.id,
-            card_key: `okd:${x.okd.id}`,
-            infra_type: 'okd',
-            product_id: x.okd.product_id,
-            environment_id: x.okd.environment_id,
-            title_code: this._okdTitle(x.okd),
-            title_name: '',
-            load_score: x.r?.load_score ?? 0,
-            has_issues: x.r?.has_issues ?? false,
-            recommendations: x.r?.recommendations || [],
-          });
-        }
-
-        for (const x of (vmAnalyzed || [])) {
-          unified.push({
-            kind: 'resource',
-            resource_type: 'vm',
-            resource_id: x.vm.id,
-            card_key: `vm:${x.vm.id}`,
-            infra_type: 'vm',
-            product_id: x.vm.product_id,
-            environment_id: x.vm.environment_id,
-            title_code: this._vmTitle(x.vm),
-            title_name: '',
-            load_score: x.r?.load_score ?? 0,
-            has_issues: x.r?.has_issues ?? false,
-            recommendations: x.r?.recommendations || [],
-          });
-        }
+            resource_type: c.resource_type,
+            resource_id: c.resource_id,
+            card_key: c.card_key,
+            infra_type: c.infra_type,
+            product_id: c.product_id,
+            environment_id: c.environment_id,
+            title_code: c.title_code,
+            title_name: c.title_name || '',
+            load_score: c.load_score,
+            has_issues: c.has_issues,
+            recommendations: c.recommendations || [],
+          };
+        });
 
         // Фильтр по выбранным типам (на случай, если /analyze вернул больше, чем нужно).
         const filteredUnified = unified.filter(x => effectiveSet.has(String(x?.infra_type || '').toLowerCase()));
@@ -676,13 +590,8 @@ function pageDashboard() {
    Управление ресурсами (As-Is / To-Be)
    ========================================================= */
 function pageResourceManagement() {
-  const today = new Date().toISOString().slice(0, 10);
-  const ago30 = daysAgo(30).slice(0, 10);
-
   return {
     _restoringFromUrl: false,
-    fromDate: ago30,
-    toDate: today,
     filterProduct: '',
     filterEnv: '',
     filterInfras: [],
@@ -728,8 +637,6 @@ function pageResourceManagement() {
       const q = nav?.query || {};
       this._restoringFromUrl = true;
       this._autoRunFromUrl = (String(q.run || '').trim() === '1');
-      if (q.from) this.fromDate = String(q.from);
-      if (q.to) this.toDate = String(q.to);
       if (q.product != null) this.filterProduct = String(q.product || '');
       if (q.env != null) this.filterEnv = String(q.env || '');
       if (q.onlyRec != null) {
@@ -752,8 +659,6 @@ function pageResourceManagement() {
         ? this.filterInfras.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
         : [];
       const q = {
-        from: this.fromDate || '',
-        to: this.toDate || '',
         product: this.filterProduct || '',
         env: this.filterEnv || '',
         infras: infras.length ? infras.join(',') : '',
@@ -786,8 +691,6 @@ function pageResourceManagement() {
       // визуально остаться пустым (особенно при возврате назад).
       const fp = String(this.filterProduct || '');
       const fe = String(this.filterEnv || '');
-      const fd = String(this.fromDate || '');
-      const td = String(this.toDate || '');
       const infras = Array.isArray(this.filterInfras) ? this.filterInfras.slice() : [];
       const onlyRec = !!this.onlyWithRecommendations;
       // Иногда одного nextTick недостаточно: <option> из x-for могут появиться
@@ -800,16 +703,12 @@ function pageResourceManagement() {
             () => {
               this.filterProduct = fp;
               this.filterEnv = fe;
-              this.fromDate = fd;
-              this.toDate = td;
               this.filterInfras = infras;
               this.onlyWithRecommendations = onlyRec;
             },
             {
               rmProduct: fp,
               rmEnv: fe,
-              rmFromDate: fd,
-              rmToDate: td,
             },
           );
 
@@ -847,8 +746,9 @@ function pageResourceManagement() {
     /** Тело POST /resource-management/table (таблица и Excel используют одни и те же фильтры). */
     buildTableRequestBody() {
       const body = {
-        from_ts: this.fromDate + 'T00:00:00',
-        to_ts: this.toDate + 'T23:59:59',
+        from_ts: null,
+        to_ts: null,
+        use_latest_analysis_snapshots: true,
         product_id: this.filterProduct ? +this.filterProduct : null,
         environment_id: this.filterEnv ? +this.filterEnv : null,
         only_with_recommendations: !!this.onlyWithRecommendations,
@@ -873,6 +773,11 @@ function pageResourceManagement() {
         const body = this.buildTableRequestBody();
         this.rows = await post('/resource-management/table', body) || [];
         this.loaded = true;
+        // Если таблица пустая, но период/фильтры валидны — вероятно снапшоты ещё не готовы.
+        // Бэкенд в этом случае ставит расчёт в очередь, поэтому даём подсказку.
+        if (!this.rows || this.rows.length === 0) {
+          appToast('Данные ещё считаются (снапшоты). Обновите таблицу позже.', { variant: 'info' });
+        }
         // Важно: URL должен зафиксировать run=1, чтобы при возврате назад
         // страница гарантированно восстановила таблицу (через auto-run).
         this._syncUrlReplace();
@@ -957,7 +862,7 @@ function pageResourceManagement() {
         const ws = XLSX.utils.json_to_sheet(data);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Ресурсы');
-        const fname = `infraadvisor-resources_${this.fromDate}_${this.toDate}.xlsx`;
+        const fname = `infraadvisor-resources_${new Date().toISOString().slice(0, 10)}.xlsx`;
         XLSX.writeFile(wb, fname);
       } catch (e) {
         if (this._isAbortError(e)) return;
@@ -1016,7 +921,7 @@ function pageResourceManagement() {
       const t = r.resource_card_type;
       const id = r.resource_card_id;
       if (t == null || String(t).trim() === '' || id == null) return;
-      Alpine.store('nav').goResource(String(t), id, this.fromDate, this.toDate);
+      Alpine.store('nav').goResource(String(t), id);
     },
   };
 }
@@ -1037,12 +942,21 @@ function pageServices() {
       const q = nav?.query || {};
       const tab = String(q.tab || '').trim();
       if (tab) this.tab = tab;
-      this.filterProduct = String(q.product || this.filterProduct || '');
+      // Исторически в разных местах URL использовали разные имена ключей.
+      // Чтобы при переходах (в т.ч. из карточки ресурса) фильтры в селектах совпадали с фактической фильтрацией,
+      // принимаем оба варианта: product/env и product_id/environment_id.
+      const qp = (q.product != null && String(q.product).trim() !== '')
+        ? q.product
+        : (q.product_id != null ? q.product_id : '');
+      this.filterProduct = String(qp || this.filterProduct || '');
       // Для apps контур не выбирается
       if (this.tab === 'apps') {
         this.filterEnv = '';
       } else {
-        this.filterEnv = String(q.env || this.filterEnv || '');
+        const qe = (q.env != null && String(q.env).trim() !== '')
+          ? q.env
+          : (q.environment_id != null ? q.environment_id : '');
+        this.filterEnv = String(qe || this.filterEnv || '');
       }
     },
 
@@ -1139,6 +1053,10 @@ function pageServices() {
 function pageResourceDetail() {
   const today = new Date().toISOString().slice(0, 10);
   const ago30 = daysAgo(30).slice(0, 10);
+  const type0 = Alpine.store('nav').resourceType;
+  const navF = Alpine.store('nav').fromDate;
+  const navT = Alpine.store('nav').toDate;
+  const isVmOkd = type0 === 'vm' || type0 === 'okd';
 
   return {
     service: null, // keep name for template reuse
@@ -1147,6 +1065,11 @@ function pageResourceDetail() {
     recommendations: [],
     /** Строка As-Is / To-Be / Delta из страницы «Управление ресурсами» (чтобы цифры совпадали 1-в-1). */
     sizingRow: null,
+    /** Статус снапшота (READY/QUEUED) для VM/OKD, чтобы UI мог показать «данные готовятся». */
+    snapshotStatus: null,
+    /** Период последнего загруженного снапшота (для сравнения с выбранными датами). */
+    snapshotAnchorFrom: null,
+    snapshotAnchorTo: null,
     /** Полный список агрегатов метрик за период (серым, для справки). */
     allMetricStats: [],
     hasIssues: false,
@@ -1157,9 +1080,9 @@ function pageResourceDetail() {
     _instances: [],
     _collectTargetId: null,
 
-    // Инициализируем даты из nav store (переданы с дашборда) или за 30 дней
-    fromDate: Alpine.store('nav').fromDate || ago30,
-    toDate:   Alpine.store('nav').toDate   || today,
+    // VM/OKD: даты пустые → запрос «последнего» снапшота; контейнер — 30 дней по умолчанию
+    fromDate: isVmOkd ? (navF || '') : (navF || ago30),
+    toDate: isVmOkd ? (navT || '') : (navT || today),
 
     STATUS_ICON: {
       add_cpu:         { icon: '▲', color: '#e53935', label: 'Увеличить CPU'     },
@@ -1172,6 +1095,14 @@ function pageResourceDetail() {
       ok:              { icon: '✓', color: '#26a69a', label: 'Норма'             },
       overload:        { icon: '!', color: '#b71c1c', label: 'Перегрузка'        },
       security_review: { icon: '⚠', color: '#f57f17', label: 'Проверить безоп.' },
+    },
+
+    /** Период на карточке отличается от периода снапшота — показан пересчёт без записи в БД. */
+    get livePreviewMode() {
+      const t = Alpine.store('nav').resourceType;
+      if (t !== 'vm' && t !== 'okd') return false;
+      if (!this.snapshotAnchorFrom || !this.snapshotAnchorTo) return false;
+      return this.fromDate !== this.snapshotAnchorFrom || this.toDate !== this.snapshotAnchorTo;
     },
 
     async load() {
@@ -1188,9 +1119,19 @@ function pageResourceDetail() {
         this._cat     = cat;
         this.products = prods;
         this.envs     = envs;
+        // Сброс панели рекомендаций: иначе при смене ресурса на мгновение видны чужие sizing/recs.
+        this.sizingRow = null;
+        this.recommendations = [];
+        this.hasIssues = false;
+        this.loadScore = 0;
 
         if (type === 'container') {
-          this.service = await get('/service/' + rid);
+          // Важно: один и тот же container.id существует в нескольких контурах (environment_id),
+          // и replic_count зависит от контура. Поэтому, если env передан в URL — берём именно его.
+          const q = Alpine.store('nav')?.query || {};
+          const env = (q && q.env != null && String(q.env).trim() !== '') ? String(q.env).trim() : '';
+          const url = env ? (`/service/${rid}?environment_id=${encodeURIComponent(env)}`) : (`/service/${rid}`);
+          this.service = await get(url);
           // Для контейнера collect_target зависит от контура (okd_id).
           // Берём тот, который соответствует environment_id сервиса, чтобы метрики «за период»
           // и рекомендации считались по одному и тому же контексту.
@@ -1254,7 +1195,19 @@ function pageResourceDetail() {
           this.service = null;
         }
 
-        await Promise.all([this._loadMetrics(), this._loadRecommendations(), this._loadSizingRow()]);
+        // Для VM/OKD сначала снапшот (чтобы выставить период), затем метрики за этот период.
+        if (type === 'vm' || type === 'okd') {
+          await this._loadSnapshot();
+          await this._loadMetrics();
+        } else {
+          // Контейнер: сначала анализ (в ответе уже sizing_row = тот же движок, что слева),
+          // таблицу «Управление ресурсами» дергаем только если бэкенд старый и поля нет.
+          await this._loadMetrics();
+          await this._loadRecommendations();
+          if (type === 'container' && !this.sizingRow) {
+            await this._loadSizingRow();
+          }
+        }
       } catch (e) {
         console.error(e);
       } finally {
@@ -1272,7 +1225,28 @@ function pageResourceDetail() {
       this._instances = [];
       this.charts = [];
       try {
-        await Promise.all([this._loadMetrics(), this._loadRecommendations(), this._loadSizingRow()]);
+        this.sizingRow = null;
+        const type = Alpine.store('nav').resourceType;
+        if (type === 'vm' || type === 'okd') {
+          const anchorMatch =
+            this.snapshotAnchorFrom &&
+            this.snapshotAnchorTo &&
+            this.fromDate === this.snapshotAnchorFrom &&
+            this.toDate === this.snapshotAnchorTo;
+          if (anchorMatch) {
+            await this._loadSnapshot();
+            await this._loadMetrics();
+          } else {
+            await this._loadLiveResourcePreview();
+            await this._loadMetrics();
+          }
+        } else {
+          await this._loadMetrics();
+          await this._loadRecommendations();
+          if (type === 'container' && !this.sizingRow) {
+            await this._loadSizingRow();
+          }
+        }
       } catch (e) {
         console.error(e);
         appToast('Ошибка: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
@@ -1283,11 +1257,13 @@ function pageResourceDetail() {
     },
 
     /**
-     * Берём As-Is/To-Be/Delta из API таблицы «Управление ресурсами», затем выбираем строку для текущего ресурса.
+     * As-Is / To-Be / Δ для правой колонки.
      *
-     * Почему так:
-     * - не дублируем расчёты на фронте;
-     * - избегаем расхождений: карточка = «Управление ресурсами».
+     * <p>Контейнер OKD: основной источник — поле {@code sizing_row} в ответе {@code POST /analyze}
+     * (тот же контекст и список правил, что слева). Этот метод — запасной путь для старых бэкендов
+     * и для типов, где анализ не отдаёт строку.
+     *
+     * <p>VM / namespace: строка приходит из снапшота / предпросмотра, сюда обычно не попадаем.
      */
     async _loadSizingRow() {
       const type = Alpine.store('nav').resourceType;
@@ -1314,16 +1290,22 @@ function pageResourceDetail() {
       }
 
       try {
-        const rows = (await post('/resource-management/table', {
-          from_ts: this.fromDate + 'T00:00:00',
-          to_ts:   this.toDate   + 'T23:59:59',
+        const isVmOkdSizing = infraType === 'vm' || infraType === 'okd';
+        const body = {
           product_id: this.service.product_id,
           environment_id: this.service.environment_id,
           infra_types: infraTypes,
-          // На карточке показываем даже если рекомендаций нет (будет 0-дельта),
-          // а если строка не найдётся — просто скрываем блок.
           only_with_recommendations: false,
-        })) || [];
+        };
+        if (isVmOkdSizing) {
+          body.from_ts = null;
+          body.to_ts = null;
+          body.use_latest_analysis_snapshots = true;
+        } else {
+          body.from_ts = this.fromDate + 'T00:00:00';
+          body.to_ts = this.toDate + 'T23:59:59';
+        }
+        const rows = (await post('/resource-management/table', body)) || [];
         const wantType = (type === 'container') ? 'container' : String(type);
         const wantId = Number(rid);
         this.sizingRow =
@@ -1335,10 +1317,153 @@ function pageResourceDetail() {
       }
     },
 
+    /**
+     * Единый источник данных для карточки VM/OKD: рекомендации + sizing одной пачкой.
+     *
+     * Если снапшота ещё нет — API вернёт status=QUEUED, и UI покажет «данные готовятся».
+     */
+    async _loadSnapshot() {
+      const type = Alpine.store('nav').resourceType;
+      const rid = Alpine.store('nav').resourceId;
+      this.snapshotStatus = null;
+      if (!type || rid == null) return;
+      if (type !== 'vm' && type !== 'okd') return;
+      try {
+        const q = { infra_type: type };
+        if (type === 'vm') q.virtual_machine_id = Number(rid);
+        if (type === 'okd') q.okd_id = Number(rid);
+        if (this.fromDate && this.toDate) {
+          q.from_ts = this.fromDate + 'T00:00:00';
+          q.to_ts = this.toDate + 'T23:59:59';
+        }
+        const qs = Object.entries(q).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&');
+        const r = await get('/resource-detail/snapshot?' + qs);
+        this.snapshotStatus = r?.status || null;
+        if (r?.analysis_from_ts && r?.analysis_to_ts) {
+          this.snapshotAnchorFrom = String(r.analysis_from_ts).slice(0, 10);
+          this.snapshotAnchorTo = String(r.analysis_to_ts).slice(0, 10);
+          const nav = Alpine.store('nav');
+          if (!nav.fromDate || !nav.toDate) {
+            this.fromDate = this.snapshotAnchorFrom;
+            this.toDate = this.snapshotAnchorTo;
+          }
+        }
+        if (String(r?.status || '') === 'READY') {
+          this.recommendations = r?.recommendations || [];
+          this.hasIssues       = !!r?.has_issues;
+          this.loadScore       = +Number(r?.load_score || 0);
+          this.sizingRow       = r?.sizing_row || null;
+        } else {
+          this.recommendations = [];
+          this.hasIssues       = false;
+          this.loadScore       = 0;
+          this.sizingRow       = null;
+          if (r?.analysis_from_ts && r?.analysis_to_ts && (!this.fromDate || !this.toDate)) {
+            this.fromDate = String(r.analysis_from_ts).slice(0, 10);
+            this.toDate = String(r.analysis_to_ts).slice(0, 10);
+          }
+          // Не спамим тостами при автообновлении — только при ручном reload (reloading=true).
+          if (this.reloading) {
+            appToast('Снапшот анализа ещё считается. Обновите страницу чуть позже.', { variant: 'info' });
+          }
+        }
+      } catch (e) {
+        console.error('snapshot error', e);
+        this.snapshotStatus = null;
+        this.sizingRow = null;
+      }
+    },
+
+    /** Пересчёт правил и sizing за выбранный период без сохранения снапшота (тот же движок, что и воркер). */
+    async _loadLiveResourcePreview() {
+      const type = Alpine.store('nav').resourceType;
+      const rid = Alpine.store('nav').resourceId;
+      if (!type || rid == null || (type !== 'vm' && type !== 'okd')) return;
+      if (!this.fromDate || !this.toDate) {
+        appToast('Укажите период «с» и «по».', { variant: 'warn' });
+        return;
+      }
+      try {
+        const body = {
+          from_ts: this.fromDate + 'T00:00:00',
+          to_ts: this.toDate + 'T23:59:59',
+          infra_type: type,
+        };
+        if (type === 'okd') body.okd_id = Number(rid);
+        if (type === 'vm') body.virtual_machine_id = Number(rid);
+        const r = await post('/analyze-resource-preview', body);
+        this.snapshotStatus = 'READY';
+        this.recommendations = r?.recommendations || [];
+        this.hasIssues = !!r?.has_issues;
+        this.loadScore = +Number(r?.load_score || 0);
+        this.sizingRow = r?.sizing_row || null;
+      } catch (e) {
+        console.error('analyze-resource-preview error', e);
+        appToast('Ошибка пересчёта: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
+      }
+    },
+
     firstRecByStatus(statuses) {
       const set = new Set((statuses || []).map(s => String(s || '')));
       const hit = (this.recommendations || []).find(r => set.has(String(r.result_status || ''))) || null;
       return hit;
+    },
+
+    _recDimByMethodology(code) {
+      const c = String(code || '').trim();
+      // Должно совпадать с бэкендом: ResourceSizingCalculator.dimension(...)
+      if (!c) return null;
+      if ([
+        'R-SVC-CPU-UP-01', 'R-SVC-CPU-DOWN-01',
+        'R-VM-CPU-UP-01', 'R-VM-CPU-DOWN-01',
+        'R-NS-CPU-UP-01', 'R-NS-CPU-DOWN-01',
+      ].includes(c)) return 'cpu';
+      if ([
+        'R-SVC-RAM-UP-01', 'R-SVC-RAM-UP-02', 'R-SVC-RAM-DOWN-01',
+        'R-VM-RAM-UP-01', 'R-VM-RAM-DOWN-01',
+        'R-NS-RAM-UP-01', 'R-NS-RAM-DOWN-01',
+      ].includes(c)) return 'ram';
+      if ([
+        'R-SVC-EPH-UP-01', 'R-SVC-EPH-DOWN-01',
+        'R-VM-DISK-UP-01', 'R-VM-DISK-DOWN-01',
+        'R-NS-STOR-UP-01', 'R-NS-STOR-DOWN-01',
+      ].includes(c)) return 'disk';
+      return null;
+    },
+
+    /**
+     * Даунсайз с непустым blocked_by не участвует в sizing (ResourceSizingCalculator.blockedDownSizing):
+     * VM, контейнер OKD (R-SVC-*-DOWN) и квоты namespace (R-NS-*-DOWN).
+     */
+    _isBlockedDownSizingRec(rec) {
+      const code = String(rec?.methodology_code || '').trim();
+      const downCodes = new Set([
+        'R-VM-CPU-DOWN-01', 'R-VM-RAM-DOWN-01', 'R-VM-DISK-DOWN-01',
+        'R-SVC-CPU-DOWN-01', 'R-SVC-RAM-DOWN-01', 'R-SVC-EPH-DOWN-01',
+        'R-NS-CPU-DOWN-01', 'R-NS-RAM-DOWN-01', 'R-NS-STOR-DOWN-01',
+      ]);
+      if (!downCodes.has(code)) return false;
+      const blocked = rec?.blocked_by ?? rec?.blockedBy;
+      return Array.isArray(blocked) && blocked.length > 0;
+    },
+
+    winnerRecByDim(dim) {
+      const want = String(dim || '').trim().toLowerCase();
+      if (!want) return null;
+      const recs = (this.recommendations || [])
+        .filter(r => this._recDimByMethodology(r.methodology_code) === want)
+        // Заблокированный даунсайз не влияет на To-Be/Δ; не подмешиваем его в пояснение справа.
+        .filter(r => !this._isBlockedDownSizingRec(r));
+      if (!recs.length) return null;
+      // Как на бэке: победитель — минимальный rule_id (самое "главное" правило для измерения).
+      // Это гарантирует, что справа поясняем именно то, что легло в sizingRow.
+      let best = recs[0];
+      for (const r of recs) {
+        const a = Number(best.rule_id ?? best.ruleId ?? 0);
+        const b = Number(r.rule_id ?? r.ruleId ?? 0);
+        if (b > 0 && (a <= 0 || b < a)) best = r;
+      }
+      return best;
     },
 
     fmtMaybe(n, digits) {
@@ -1421,6 +1546,18 @@ function pageResourceDetail() {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
       return Math.ceil(x * y - 1e-9);
     },
+    ratio(numer, denom) {
+      const a = Number(numer);
+      const b = Number(denom);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return null;
+      return a / b;
+    },
+    mul(a, b) {
+      const x = Number(a);
+      const y = Number(b);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return x * y;
+    },
 
     /**
      * Правый блок: объяснение To‑Be (как в «Управление ресурсами»), а не условие срабатывания.
@@ -1446,7 +1583,9 @@ function pageResourceDetail() {
       if (infra === 'vm' && (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_CPU_CORES__MAX__W30');
         const t = 0.70; // fallback как в ResourceSizingCalculator
-        const vcpu = this.sizingRow?.cpu_as_is;
+        // Для пояснения используем точное As-Is (если есть), иначе округлённое.
+        // Иначе "safe-step" в DOWN может считаться не тем числом, что использовал бэкенд.
+        const vcpu = this.sizingRow?.cpu_as_is_exact ?? this.sizingRow?.cpu_as_is;
         const raw = this.ceilRatio(peak, t);
         const safeK = 0.75;
         const safe = (code === 'R-VM-CPU-DOWN-01') ? this.ceilMul(vcpu, safeK) : null;
@@ -1663,23 +1802,23 @@ function pageResourceDetail() {
         const peak = this.ctxVal(rec, 'CPU_USAGE__MAX__W30');
         const t = 0.70;
         const cpuLimit = this.sizingRow?.cpu_as_is;
-        const raw = this.ceilRatio(peak, t);
         const safeK = 0.75;
-        const safe = (code === 'R-SVC-CPU-DOWN-01') ? this.ceilMul(cpuLimit, safeK) : null;
+        const raw = this.ratio(peak, t);
+        const safe = (code === 'R-SVC-CPU-DOWN-01') ? this.mul(cpuLimit, safeK) : null;
 
         const sym =
           code === 'R-SVC-CPU-UP-01'
-            ? `To-Be = ceil(CPU_usage_peak_30d / ${T_CPU_TARGET})`
-            : `To-Be = max( ceil(CPU_usage_peak_30d / ${T_CPU_TARGET}), ceil(CPU_limit_current * ${K_CPU_SAFE}) )`;
+            ? `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current )`
+            : `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current * ${K_CPU_SAFE} )`;
 
         const sub =
           code === 'R-SVC-CPU-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(cpuLimit, 4)} * ${K_CPU_SAFE}) )`;
+            ? `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)})`
+            : `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)} * ${K_CPU_SAFE})`;
 
         const middle =
           raw != null && (code === 'R-SVC-CPU-UP-01' || safe != null)
-            ? (code === 'R-SVC-CPU-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            ? (code === 'R-SVC-CPU-UP-01' ? ` = ${raw.toFixed(4)}` : ` = max(${raw.toFixed(4)}, ${(safe ?? 0).toFixed(4)})`)
             : '';
 
         const params = [
@@ -1692,39 +1831,55 @@ function pageResourceDetail() {
         return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
       }
 
-      if (infra === 'okd_container' && (code === 'R-SVC-RAM-UP-01' || code === 'R-SVC-RAM-DOWN-01')) {
+      if (infra === 'okd_container' && (code === 'R-SVC-RAM-UP-01' || code === 'R-SVC-RAM-UP-02' || code === 'R-SVC-RAM-DOWN-01')) {
         const peak = this.ctxVal(rec, 'RAM_USAGE__MAX__W30');
         const t = 0.75;
         const ramLimit = this.ctxVal(rec, 'RAM_LIMITS');
-        const raw = this.ceilRatio(peak, t);
         const safeK = 0.85;
-        const safe = (code === 'R-SVC-RAM-DOWN-01') ? this.ceilMul(ramLimit, safeK) : null;
+        const raw = this.ratio(peak, t);
+        const safe = (code === 'R-SVC-RAM-DOWN-01') ? this.mul(ramLimit, safeK) : null;
+        const bumpK = 1.25;
+        const bump = (code === 'R-SVC-RAM-UP-02') ? this.mul(ramLimit, bumpK) : null;
 
         const sym =
           code === 'R-SVC-RAM-UP-01'
-            ? `To-Be = ceil(RAM_usage_peak_30d / ${T_MEM_TARGET})`
-            : `To-Be = max( ceil(RAM_usage_peak_30d / ${T_MEM_TARGET}), ceil(RAM_limit_current * ${K_RAM_SAFE}) )`;
+            ? `To-Be = max( RAM_usage_peak_30d / ${T_MEM_TARGET}, RAM_limit_current )`
+            : code === 'R-SVC-RAM-UP-02'
+              ? `To-Be = max( RAM_usage_peak_30d / ${T_MEM_TARGET}, RAM_limit_current * K_ram_restart_step )`
+            : `To-Be = max( RAM_usage_peak_30d / ${T_MEM_TARGET}, RAM_limit_current * ${K_RAM_SAFE} )`;
 
         const sub =
           code === 'R-SVC-RAM-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)} * ${K_RAM_SAFE}) )`;
+            ? `max(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET}, ${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)})`
+            : code === 'R-SVC-RAM-UP-02'
+              ? `max(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET}, ${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)} * K_ram_restart_step)`
+            : `max(${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)} / ${T_MEM_TARGET}, ${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)} * ${K_RAM_SAFE})`;
 
         const middle =
-          raw != null && (code === 'R-SVC-RAM-UP-01' || safe != null)
-            ? (code === 'R-SVC-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+          raw != null && (code === 'R-SVC-RAM-UP-01' || safe != null || bump != null)
+            ? (
+                code === 'R-SVC-RAM-UP-01'
+                  ? ` = ${this.fmtMaybe(raw, 4)}`
+                  : code === 'R-SVC-RAM-UP-02'
+                    ? ` = max(${this.fmtMaybe(raw, 4)}, ${this.fmtMaybe(bump, 4)})`
+                    : ` = max(${this.fmtMaybe(raw, 4)}, ${this.fmtMaybe(safe, 4)})`
+              )
             : '';
 
         const params = [
           `RAM_usage_peak_30d=${this.formatFormulaCtxValue('RAM_USAGE__MAX__W30', peak)}`,
           `RAM_limit_current=${this.formatFormulaCtxValue('RAM_LIMITS', ramLimit)}`,
           `${T_MEM_TARGET}=${t.toFixed(2)}`,
-          `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
+          ...(code === 'R-SVC-RAM-UP-02'
+              ? [`K_ram_restart_step=${bumpK.toFixed(2)}`]
+              : [`${K_RAM_SAFE}=${safeK.toFixed(2)}`]),
         ].join(', ');
 
         const toBeMiB =
           code === 'R-SVC-RAM-UP-01'
-            ? raw
+            ? (raw != null && ramLimit != null ? Math.max(raw, Number(ramLimit)) : raw)
+            : code === 'R-SVC-RAM-UP-02'
+              ? (raw != null && bump != null ? Math.max(raw, bump) : (raw != null ? raw : bump))
             : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
         const deltaMiB = (toBeMiB != null && ramLimit != null) ? (toBeMiB - Number(ramLimit)) : null;
         const mibLine =
@@ -1738,23 +1893,23 @@ function pageResourceDetail() {
         const peak = this.ctxVal(rec, 'FS_USAGE__MAX__W30');
         const t = 0.70;
         const fsLimit = this.ctxVal(rec, 'FS_LIMIT');
-        const raw = this.ceilRatio(peak, t);
         const safeK = 0.75;
-        const safe = (code === 'R-SVC-EPH-DOWN-01') ? this.ceilMul(fsLimit, safeK) : null;
+        const raw = this.ratio(peak, t);
+        const safe = (code === 'R-SVC-EPH-DOWN-01') ? this.mul(fsLimit, safeK) : null;
 
         const sym =
           code === 'R-SVC-EPH-UP-01'
-            ? `To-Be = ceil(Storage_usage_peak_30d / ${T_DISK_TARGET})`
-            : `To-Be = max( ceil(Storage_usage_peak_30d / ${T_DISK_TARGET}), ceil(Storage_limit_current * ${K_CPU_SAFE}) )`;
+            ? `To-Be = max( Storage_usage_peak_30d / ${T_DISK_TARGET}, Storage_limit_current )`
+            : `To-Be = max( Storage_usage_peak_30d / ${T_DISK_TARGET}, Storage_limit_current * ${K_CPU_SAFE} )`;
 
         const sub =
           code === 'R-SVC-EPH-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET}), ceil(${this.formatFormulaCtxValue('FS_LIMIT', fsLimit)} * ${K_CPU_SAFE}) )`;
+            ? `max(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET}, ${this.formatFormulaCtxValue('FS_LIMIT', fsLimit)})`
+            : `max(${this.formatFormulaCtxValue('FS_USAGE__MAX__W30', peak)} / ${T_DISK_TARGET}, ${this.formatFormulaCtxValue('FS_LIMIT', fsLimit)} * ${K_CPU_SAFE})`;
 
         const middle =
           raw != null && (code === 'R-SVC-EPH-UP-01' || safe != null)
-            ? (code === 'R-SVC-EPH-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
+            ? (code === 'R-SVC-EPH-UP-01' ? ` = ${this.fmtMaybe(raw, 4)}` : ` = max(${this.fmtMaybe(raw, 4)}, ${this.fmtMaybe(safe, 4)})`)
             : '';
 
         const params = [
@@ -1773,6 +1928,10 @@ function pageResourceDetail() {
 
     async _loadMetrics() {
       const type = Alpine.store('nav').resourceType;
+      if ((type === 'vm' || type === 'okd') && (!this.fromDate || !this.toDate)) {
+        this.charts = [];
+        return;
+      }
       const from  = encodeURIComponent(this.fromDate + 'T00:00:00');
       const to    = encodeURIComponent(this.toDate   + 'T23:59:59');
       let metrics = [];
@@ -1866,12 +2025,29 @@ function pageResourceDetail() {
       try {
         let r = null;
         if (type === 'container') {
-          const results = await post('/analyze', {
-            service_id: this.service.id,
+          // Важно: один и тот же service_id может жить в нескольких контурах (через okd_pod).
+          // Если отправить только service_id — бэкенд может выбрать «не тот» контур, и тогда
+          // рекомендации слева и sizing (справа, из resource-management/table) будут расходиться.
+          // Поэтому:
+          // - если есть collect_target_id — используем его (самый точный контекст);
+          // - иначе хотя бы фиксируем environment_id из карточки.
+          const body = {
             from_ts: this.fromDate + 'T00:00:00',
             to_ts:   this.toDate   + 'T23:59:59',
-          });
+            service_id: this.service.id,
+          };
+          if (this._collectTargetId) {
+            body.collect_target_id = this._collectTargetId;
+          } else if (this.service.environment_id != null) {
+            body.environment_id = this.service.environment_id;
+            if (this.service.product_id != null) body.product_id = this.service.product_id;
+          }
+          const results = await post('/analyze', body);
           r = results[0] || null;
+          const sr = r && (r.sizing_row != null ? r.sizing_row : r.sizingRow);
+          if (sr) {
+            this.sizingRow = sr;
+          }
         } else if (type === 'okd') {
           r = await post('/analyze-resource', {
             infra_type: 'okd',
@@ -1891,8 +2067,8 @@ function pageResourceDetail() {
         }
         if (r) {
           this.recommendations = r.recommendations;
-          this.hasIssues       = r.has_issues;
-          this.loadScore       = r.load_score;
+          this.hasIssues       = r.has_issues != null ? r.has_issues : r.hasIssues;
+          this.loadScore       = r.load_score != null ? r.load_score : r.loadScore;
         } else {
           this.recommendations = [];
           this.hasIssues       = false;
@@ -4183,6 +4359,8 @@ function pageCollectors() {
     drawerOpen: false,
     /** Форма «Запуск сбора» — центрированная модалка (как «Очистка»), не drawer. */
     launchModalOpen: false,
+    /** Форма «Запуск анализа» — центрированная модалка, как «Сбор метрик». */
+    analysisModalOpen: false,
     cleanupOpen: false,
     cleanupStartedBefore: daysAgo(0).slice(0, 10),
     cleanupStatusQueued: true,
@@ -4202,6 +4380,13 @@ function pageCollectors() {
     runObjectId: '',
     runMetricId: '',
     running: false,
+    analysisFromDate: daysAgo(30).slice(0, 10),
+    analysisToDate:   daysAgo(1).slice(0, 10),
+    analysisProductId: '',
+    analysisEnvId: '',
+    analysisInfraType: '',
+    analysisObjectId: '',
+    analysisRunning: false,
     /** Сообщение после успешного планового сбора (строка над таблицей). */
     scheduledAllInfo: '',
     /**
@@ -4216,6 +4401,13 @@ function pageCollectors() {
     },
     closeLaunchModal() {
       this.launchModalOpen = false;
+    },
+    openAnalysisModal() {
+      this.closeDrawer();
+      this.analysisModalOpen = true;
+    },
+    closeAnalysisModal() {
+      this.analysisModalOpen = false;
     },
     openDetailsDrawer() {
       this.drawerOpen = true;
@@ -4249,6 +4441,114 @@ function pageCollectors() {
       if (!Number.isFinite(t0) || !Number.isFinite(t1)) return false;
       const spanDays = Math.round((t1 - t0) / 86400000) + 1;
       return spanDays >= 1 && spanDays <= 366;
+    },
+
+    get analysisEnvEnabled() { return !!this.analysisProductId; },
+    get analysisInfraEnabled() { return !!(this.analysisProductId && this.analysisEnvId); },
+    get analysisObjectEnabled() { return !!(this.analysisProductId && this.analysisEnvId && this.analysisInfraType); },
+    get canStartAnalysis() {
+      return !!(
+        this.analysisFromDate &&
+        this.analysisToDate &&
+        this.analysisProductId &&
+        this.analysisEnvId &&
+        this.analysisInfraType &&
+        !this.analysisRunning &&
+        !this.loading
+      );
+    },
+    /** Запуск анализа по всем объектам: все VM, все OKD namespace и все контейнеры OKD (без фильтра продукт/контур). */
+    get canStartAnalysisAll() {
+      if (!this.analysisFromDate || !this.analysisToDate || this.analysisRunning || this.loading) return false;
+      if (this.analysisFromDate > this.analysisToDate) return false;
+      return true;
+    },
+
+    get analysisObjectsForRun() {
+      const pid = this.analysisProductId ? String(this.analysisProductId) : '';
+      const eid = this.analysisEnvId ? String(this.analysisEnvId) : '';
+      if (!pid || !eid || !this.analysisInfraType) return [];
+      if (this.analysisInfraType === 'vm') {
+        return (this.vms || []).filter(v => String(v.product_id ?? '') === pid && String(v.environment_id ?? '') === eid);
+      }
+      if (this.analysisInfraType === 'okd_container') {
+        return (this.serviceViews || []).filter(s =>
+          s?.infra_type === 'okd_container' &&
+          String(s.product_id ?? '') === pid &&
+          String(s.environment_id ?? '') === eid
+        );
+      }
+      return (this.okds || []).filter(o => String(o.product_id ?? '') === pid && String(o.environment_id ?? '') === eid);
+    },
+    analysisObjectLabel(o) {
+      if (!o) return '—';
+      if (this.analysisInfraType === 'vm') return (o.host_name || o.ip || ('vm#' + o.id));
+      if (this.analysisInfraType === 'okd_container') return (o.code || o.name || ('container#' + o.id));
+      return (o.namespace || ('okd#' + o.id));
+    },
+
+    onAnalysisProductChange() {
+      this.analysisProductId = String(this.analysisProductId || '');
+      this.analysisEnvId = '';
+      this.analysisInfraType = '';
+      this.analysisObjectId = '';
+    },
+    onAnalysisEnvChange() {
+      this.analysisEnvId = String(this.analysisEnvId || '');
+      this.analysisInfraType = '';
+      this.analysisObjectId = '';
+    },
+    onAnalysisInfraChange() {
+      this.analysisInfraType = String(this.analysisInfraType || '');
+      this.analysisObjectId = '';
+    },
+    resetAnalysisFilters() {
+      this.analysisFromDate = daysAgo(30).slice(0, 10);
+      this.analysisToDate   = daysAgo(1).slice(0, 10);
+      this.analysisProductId = '';
+      this.analysisEnvId = '';
+      this.analysisInfraType = '';
+      this.analysisObjectId = '';
+    },
+
+    async startAnalysisAll() {
+      if (!this.canStartAnalysisAll) return;
+      this.analysisRunning = true;
+      try {
+        const r = await post('/collector/analysis/run', {
+          from_ts: this.analysisFromDate + 'T00:00:00',
+          to_ts:   this.analysisToDate   + 'T23:59:59',
+          all_objects: true,
+        });
+        appToast(`Поставлено в очередь: ${r?.runs_queued ?? 0}`, { variant: 'success' });
+        this.closeAnalysisModal();
+      } catch (e) {
+        appToast(e.message || String(e), { variant: 'error' });
+      }
+      this.analysisRunning = false;
+    },
+
+    async startAnalysis() {
+      if (!this.canStartAnalysis) return;
+      this.analysisRunning = true;
+      try {
+        const body = {
+          from_ts: this.analysisFromDate + 'T00:00:00',
+          to_ts:   this.analysisToDate   + 'T23:59:59',
+          product_id: parseInt(this.analysisProductId, 10),
+          environment_id: parseInt(this.analysisEnvId, 10),
+          infra_type: this.analysisInfraType,
+        };
+        if (this.analysisObjectId) {
+          body.object_id = parseInt(this.analysisObjectId, 10);
+        }
+        const r = await post('/collector/analysis/run', body);
+        appToast(`Поставлено в очередь: ${r?.runs_queued ?? 0}`, { variant: 'success' });
+        this.closeAnalysisModal();
+      } catch (e) {
+        appToast(e.message || String(e), { variant: 'error' });
+      }
+      this.analysisRunning = false;
     },
 
     get filteredRuns() {
@@ -4485,13 +4785,27 @@ function pageCollectors() {
     },
     async repeatSelectedRun() {
       if (!this.selectedRun) return;
-      const payload = this.buildRepeatPayload(this.selectedRun);
       try {
-        const r = await post('/collector/run', payload);
-        if (r && r.status && String(r.status).toLowerCase() === 'failed') {
-          appToast(r.error || 'Ошибка запуска', { variant: 'error' });
+        if (String(this.selectedRun.task_type || '') === 'analysis') {
+          const body = {
+            from_ts: String(this.selectedRun.date_slice_from || '').slice(0, 10) + 'T00:00:00',
+            to_ts:   String(this.selectedRun.date_slice_to || '').slice(0, 10) + 'T23:59:59',
+            infra_type: this.selectedRun.infra_type,
+          };
+          if (this.selectedRun.product_id != null) body.product_id = this.selectedRun.product_id;
+          if (this.selectedRun.environment_id != null) body.environment_id = this.selectedRun.environment_id;
+          const objId = this.runObjectIdFromRow(this.selectedRun);
+          if (objId != null) body.object_id = objId;
+          const r = await post('/collector/analysis/run', body);
+          appToast(`Пересчёт анализа поставлен в очередь: ${r?.runs_queued ?? 0}`, { variant: 'success' });
         } else {
-          appToast('Запуск поставлен в очередь. Смотрите статус в «История».', { variant: 'success' });
+          const payload = this.buildRepeatPayload(this.selectedRun);
+          const r = await post('/collector/run', payload);
+          if (r && r.status && String(r.status).toLowerCase() === 'failed') {
+            appToast(r.error || 'Ошибка запуска', { variant: 'error' });
+          } else {
+            appToast('Запуск поставлен в очередь. Смотрите статус в «История».', { variant: 'success' });
+          }
         }
         await this.load();
         await this.loadStats();
@@ -4501,8 +4815,18 @@ function pageCollectors() {
     },
     async copySelectedRunJson() {
       if (!this.selectedRun) return;
-      const payload = this.buildRepeatPayload(this.selectedRun);
-      const txt = JSON.stringify(payload, null, 2);
+      const row = this.selectedRun;
+      const txt =
+        (String(row.task_type || '') === 'analysis')
+          ? JSON.stringify({
+              from_ts: String(row.date_slice_from || '').slice(0, 10) + 'T00:00:00',
+              to_ts:   String(row.date_slice_to || '').slice(0, 10) + 'T23:59:59',
+              product_id: row.product_id,
+              environment_id: row.environment_id,
+              infra_type: row.infra_type,
+              object_id: this.runObjectIdFromRow(row),
+            }, null, 2)
+          : JSON.stringify(this.buildRepeatPayload(row), null, 2);
       try {
         await navigator.clipboard.writeText(txt);
         appToast('Скопировано в буфер обмена', { variant: 'success' });
@@ -4514,6 +4838,7 @@ function pageCollectors() {
     sortLabel(key) {
       const k = String(key || '');
       if (k === 'started_at') return 'Старт';
+      if (k === 'task_type') return 'Тип';
       if (k === 'status') return 'Статус';
       if (k === 'completed_at') return 'Завершён';
       if (k === 'service_metrics_count') return 'Серв.';

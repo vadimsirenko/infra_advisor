@@ -1,6 +1,7 @@
 package com.infraadvisor.controller;
 
 import com.infraadvisor.dto.AnalyzeDtos.AnalyzeRequest;
+import com.infraadvisor.dto.AnalyzeDtos.ResourceAnalysisPreviewResult;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceAnalysisResult;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceManagementRequest;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow;
@@ -39,6 +40,13 @@ public class AnalyzeWebController {
     @PostMapping("/analyze-resource")
     public ResourceAnalysisResult analyzeResource(@RequestBody AnalyzeRequest req) {
         return analysisService.analyzeResource(req);
+    }
+
+    @Operation(summary = "Предпросмотр анализа VM/OKD без записи в снапшот (другой период в карточке)")
+    @OpenApiDoc.AnalyzeOrReport
+    @PostMapping("/analyze-resource-preview")
+    public ResourceAnalysisPreviewResult analyzeResourcePreview(@RequestBody AnalyzeRequest req) {
+        return analysisService.previewResourceAnalysis(req);
     }
 
     @Operation(summary = "Таблица As-Is / To-Be по ресурсам (управление ресурсами)")

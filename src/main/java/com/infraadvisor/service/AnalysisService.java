@@ -11,10 +11,12 @@ import com.infraadvisor.service.analysis.AnalysisMetricsAggregationLoader.AggRow
 import com.infraadvisor.service.analysis.AnalysisWindowAggregationLoader;
 import com.infraadvisor.service.analysis.AnalysisWindowAggregationLoader.WindowReq;
 import com.infraadvisor.service.analysis.AnalysisWindowAggregationLoader.WindowValue;
+import com.infraadvisor.service.analysis.AnalysisWindowDefaults;
 import com.infraadvisor.service.analysis.VmRuleContextEnricher;
 import com.infraadvisor.dto.AnalyzeDtos.AnalyzeRequest;
 import com.infraadvisor.dto.AnalyzeDtos.FormulaContextEntry;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceAnalysisResult;
+import com.infraadvisor.dto.AnalyzeDtos.ResourceAnalysisPreviewResult;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceManagementRequest;
 import com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow;
 import com.infraadvisor.dto.AnalyzeDtos.ServiceAnalysisResult;
@@ -25,6 +27,7 @@ import com.infraadvisor.repository.ProductRepository;
 import com.infraadvisor.repository.RecommendationRuleRepository;
 import com.infraadvisor.repository.RuleThresholdRepository;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
+import com.infraadvisor.service.snapshot.AnalysisSnapshotRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -41,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -82,6 +86,7 @@ public class AnalysisService {
     private final OkdEntityRepository okdEntityRepository;
     private final VirtualMachineEntityRepository virtualMachineEntityRepository;
     private final TagLinkService tagLinkService;
+    private final AnalysisSnapshotRepository analysisSnapshotRepository;
 
     public AnalysisService(
             MonitoredServiceRepository monitoredServiceRepository,
@@ -94,7 +99,8 @@ public class AnalysisService {
             ProductRepository productRepository,
             OkdEntityRepository okdEntityRepository,
             VirtualMachineEntityRepository virtualMachineEntityRepository,
-            TagLinkService tagLinkService) {
+            TagLinkService tagLinkService,
+            AnalysisSnapshotRepository analysisSnapshotRepository) {
         this.monitoredServiceRepository = monitoredServiceRepository;
         this.recommendationRuleRepository = recommendationRuleRepository;
         this.ruleThresholdRepository = ruleThresholdRepository;
@@ -106,6 +112,7 @@ public class AnalysisService {
         this.okdEntityRepository = okdEntityRepository;
         this.virtualMachineEntityRepository = virtualMachineEntityRepository;
         this.tagLinkService = tagLinkService;
+        this.analysisSnapshotRepository = analysisSnapshotRepository;
     }
 
     private record CollectTargetAnalysis(
@@ -117,6 +124,34 @@ public class AnalysisService {
             List<ServiceRecommendation> recs,
             double loadScore) {}
 
+    /**
+     * Данные для снапшота карточки ресурса: то же, что и {@link #analyzeResource(AnalyzeRequest)},
+     * но с полным контекстом метрик {@code ctx}, чтобы можно было посчитать сайзинг (As-Is/To-Be/Delta)
+     * строго из того же источника, что и список рекомендаций.
+     *
+     * <p>Публичный record, чтобы его могли использовать сервисы снапшотов без копирования логики.
+     * Содержимое рассчитано одним проходом и уже включает фильтрации (противоречия, gate для VM).
+     */
+    public record SnapshotResourceAnalysis(
+            String infraType,
+            Integer okdId,
+            Integer virtualMachineId,
+            /** Таблица {@code container.id}; только для {@code infra_type=okd_container}. */
+            Integer containerId,
+            Integer collectTargetId,
+            Map<String, Double> ctx,
+            List<ServiceRecommendation> recommendations,
+            double loadScore,
+            boolean hasIssues) {}
+
+    /**
+     * Результат расчёта рекомендаций для одного сервиса (контейнера).
+     *
+     * <p>Package-private, чтобы unit-тесты могли проверять выход
+     * {@link #evaluateContainerRecommendations(String, Map, Map, Set, List, Map)}.
+     */
+    record ContainerRecsResult(List<ServiceRecommendation> recs, double loadScore) {}
+
     private static final Pattern WINDOW_FUNC =
             Pattern.compile("\\b(max|min|avg|last)_w(1|7|14|30|60|90)\\s*\\(\\s*([A-Za-z0-9_]+)\\s*\\)");
 
@@ -125,6 +160,33 @@ public class AnalysisService {
         long startedAt = System.nanoTime();
         Instant from = parseAnalyzeInstant(req.fromTs(), "from_ts");
         Instant to = parseAnalyzeInstant(req.toTs(), "to_ts");
+
+        if (req.serviceId() != null) {
+            var svcOpt = monitoredServiceRepository.findById(req.serviceId());
+            if (svcOpt.isEmpty()) {
+                return List.of();
+            }
+            MonitoredService svcOne = svcOpt.get();
+            Integer ctId =
+                    req.collectTargetId() != null
+                            ? req.collectTargetId()
+                            : contextBatchLoader.resolveOkdContainerCollectTargetId(
+                                    svcOne.getId(), req.productId(), req.environmentId());
+            if (ctId != null) {
+                Map<Integer, Application> productsById = loadProductsByIdMap();
+                List<ServiceAnalysisResult> out =
+                        List.of(
+                                analyzeOneOkdContainerWithCollectTarget(
+                                        svcOne, req, from, to, ctId, productsById));
+                long ms = (System.nanoTime() - startedAt) / 1_000_000;
+                log.info(
+                        "analyze done in {} ms (single collect_target, serviceId={}, collectTargetId={})",
+                        ms,
+                        req.serviceId(),
+                        ctId);
+                return out;
+            }
+        }
 
         List<MonitoredService> services;
         if (req.serviceId() != null) {
@@ -149,6 +211,8 @@ public class AnalysisService {
             return List.of();
         }
 
+        Map<Integer, Application> productsById = loadProductsByIdMap();
+
         List<Integer> serviceIds = services.stream().map(MonitoredService::getId).toList();
         List<AggRow> aggRows = metricsAggregationLoader.loadAggregated(from, to, serviceIds);
         Map<Integer, PecContext> pecByServiceId = contextBatchLoader.loadPecContextBatch(serviceIds);
@@ -162,11 +226,9 @@ public class AnalysisService {
             aggBySvc.computeIfAbsent(r.serviceId(), k -> new HashMap<>()).put(r.metricCode(), r.aggValue());
         }
 
-        List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
-        Map<Integer, Set<String>> ruleTagsById = new HashMap<>();
-        for (RecommendationRule r : rules) {
-            ruleTagsById.put(r.getId(), new HashSet<>(tagLinkService.ruleTags(r.getId())));
-        }
+        RulesWithTags rwt = loadRulesWithTags();
+        List<RecommendationRule> rules = rwt.rules();
+        Map<Integer, Set<String>> ruleTagsById = rwt.ruleTagsById();
         Map<String, Double> thresholds = loadThresholdContext();
         // Окна правил v2 считаем по "суткам" метрики (metric_date). Чтобы не ловить сдвиги на границе дня,
         // фиксируем трактовку суток как UTC (как и в агрегациях VM/OKD по metric_date).
@@ -177,8 +239,6 @@ public class AnalysisService {
         List<ServiceAnalysisResult> results = new ArrayList<>();
 
         for (MonitoredService svc : services) {
-            List<ServiceRecommendation> recs = new ArrayList<>();
-            double loadScore = 0.0;
             Map<String, Double> ctx = new HashMap<>(aggBySvc.getOrDefault(svc.getId(), Map.of()));
             ctx.putAll(thresholds);
             Map<String, WindowValue> wctx = windowBySvc.getOrDefault(svc.getId(), Map.of());
@@ -188,62 +248,18 @@ public class AnalysisService {
                 }
             }
             String svcInfra =
-                    (req.infraType() != null && !req.infraType().isBlank())
-                            ? req.infraType()
-                            : inferredInfraByServiceId.get(svc.getId());
+                    resolveServiceInfra(req.infraType(), inferredInfraByServiceId.get(svc.getId()));
             Set<String> svcTags = new HashSet<>(tagLinkService.containerTags(svc.getId()));
 
-            for (RecommendationRule rule : rules) {
-                if (rule.getFormula() == null || rule.getFormula().isBlank()) {
-                    continue;
-                }
-                if (svcInfra == null) {
-                    continue;
-                }
-                if (!ruleInfraMatchesService(rule.getInfraType(), svcInfra)) {
-                    continue;
-                }
-                if (!tagsIntersect(svcTags, ruleTagsById.getOrDefault(rule.getId(), Set.of()))) {
-                    continue;
-                }
-                String preparedFormula = prepareWindowVars(rule.getFormula());
-                FormulaEvaluator.Result fr = FormulaEvaluator.evaluate(preparedFormula, ctx);
-                if (!fr.fired()) {
-                    continue;
-                }
-                var used = FormulaEvaluator.extractVars(preparedFormula);
-                List<FormulaContextEntry> fctx = new ArrayList<>();
-                for (String k : used) {
-                    if (ctx.containsKey(k)) {
-                        fctx.add(new FormulaContextEntry(k, round6(ctx.get(k))));
-                    }
-                }
-                String desc =
-                        rule.getDescription() != null && !rule.getDescription().isBlank()
-                                ? rule.getDescription()
-                                : STATUS_LABELS.getOrDefault(rule.getResultStatus(), "");
-                Coverage cov = coverageForFormula(preparedFormula, wctx);
-                recs.add(
-                        buildServiceRecommendation(
-                                rule, desc, preparedFormula, fctx, cov.confidence(), cov.daysPresent(), cov.daysNeeded()));
-                int prio = rule.getPriority() == null ? 100 : rule.getPriority();
-                loadScore += (101.0 - Math.min(prio, 100)) / 100.0;
-            }
-
-            recs.sort(Comparator.comparingInt(ServiceRecommendation::ruleId));
+            ContainerRecsResult cr =
+                    evaluateContainerRecommendations(svcInfra, ctx, wctx, svcTags, rules, ruleTagsById);
 
             PecContext pec = pecByServiceId.getOrDefault(svc.getId(), new PecContext(null, null));
-            results.add(
-                    new ServiceAnalysisResult(
-                            svc.getId(),
-                            svc.getCode(),
-                            svc.getName(),
-                            svcInfra != null ? svcInfra : "unknown",
-                            pec.productId(),
-                            pec.environmentId(),
-                            recs,
-                            Math.round(loadScore * 1000.0) / 1000.0,
-                            !recs.isEmpty()));
+            ResourceSizingRow sizingRow =
+                    alignSizingRowWithCardPolicy(
+                            cr.recs(),
+                            eff -> sizingRowForOkdContainer(svc, pec, svcInfra, ctx, eff, productsById));
+            results.add(serviceAnalysisResultForContainer(svc, pec, svcInfra, cr, sizingRow));
         }
 
         results.sort(
@@ -262,10 +278,133 @@ public class AnalysisService {
         return results;
     }
 
+    /**
+     * Один контейнер OKD строго по {@code collect_target}: те же метрики, что графики на карточке и что sizing
+     * в «Управление ресурсами» при фильтре по продукту/контуру.
+     */
+    private ServiceAnalysisResult analyzeOneOkdContainerWithCollectTarget(
+            MonitoredService svc,
+            AnalyzeRequest req,
+            Instant from,
+            Instant to,
+            int collectTargetId,
+            Map<Integer, Application> productsById) {
+        List<Integer> sid = List.of(svc.getId());
+        Map<Integer, String> inferredInfraByServiceId = contextBatchLoader.inferInfraTypeBatch(sid);
+        Map<String, Double> ctx =
+                new HashMap<>(
+                        metricsAggregationLoader.loadAggregatedForCollectTarget(
+                                from, to, collectTargetId, InfraTypeCodes.OKD_CONTAINER));
+        ctx.putAll(loadThresholdContext());
+        LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
+        RulesWithTags rwt = loadRulesWithTags();
+        List<RecommendationRule> rules = rwt.rules();
+        Map<Integer, Set<String>> ruleTagsById = rwt.ruleTagsById();
+        Map<String, WindowValue> wctx =
+                windowAggregationLoader.loadForCollectTarget(
+                        endDay, collectTargetId, InfraTypeCodes.OKD_CONTAINER, collectWindowReqs(rules));
+        for (var e : wctx.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue().value() != null) {
+                ctx.put(e.getKey(), e.getValue().value());
+            }
+        }
+        String svcInfra =
+                resolveServiceInfra(req.infraType(), inferredInfraByServiceId.get(svc.getId()));
+        Set<String> svcTags = new HashSet<>(tagLinkService.containerTags(svc.getId()));
+        ContainerRecsResult cr =
+                evaluateContainerRecommendations(svcInfra, ctx, wctx, svcTags, rules, ruleTagsById);
+        PecContext pec =
+                req.productId() != null && req.environmentId() != null
+                        ? new PecContext(req.productId(), req.environmentId())
+                        : contextBatchLoader
+                                .loadPecContextBatch(sid)
+                                .getOrDefault(svc.getId(), new PecContext(null, null));
+        ResourceSizingRow sizingRow =
+                alignSizingRowWithCardPolicy(
+                        cr.recs(),
+                        eff -> sizingRowForOkdContainer(svc, pec, svcInfra, ctx, eff, productsById));
+        return serviceAnalysisResultForContainer(svc, pec, svcInfra, cr, sizingRow);
+    }
+
+    /** Ответ /analyze для контейнера: рекомендации только если сайзинг предлагает ненулевые дельты. */
+    private ServiceAnalysisResult serviceAnalysisResultForContainer(
+            MonitoredService svc,
+            PecContext pec,
+            String svcInfra,
+            ContainerRecsResult cr,
+            ResourceSizingRow sizingRow) {
+        List<ServiceRecommendation> effRecs =
+                ResourceCardRecommendationPolicy.effectiveRecommendations(sizingRow, cr.recs());
+        double rawLs = Math.round(cr.loadScore() * 1000.0) / 1000.0;
+        double effLs = ResourceCardRecommendationPolicy.effectiveLoadScore(sizingRow, cr.recs(), rawLs);
+        boolean effHi = ResourceCardRecommendationPolicy.effectiveHasIssues(sizingRow, cr.recs());
+        return new ServiceAnalysisResult(
+                svc.getId(),
+                svc.getCode(),
+                svc.getName(),
+                svcInfra != null ? svcInfra : "unknown",
+                pec.productId(),
+                pec.environmentId(),
+                effRecs,
+                effLs,
+                effHi,
+                sizingRow);
+    }
+
+    private Map<Integer, Application> loadProductsByIdMap() {
+        return productRepository.findAll().stream()
+                .collect(Collectors.toMap(Application::getId, p -> p, (a, b) -> a));
+    }
+
+    /**
+     * Та же формула As-Is/To-Be, что и строка «Управление ресурсами» для контейнера, но из уже посчитанного
+     * контекста анализа (левый столбец карточки).
+     */
+    private ResourceSizingRow sizingRowForOkdContainer(
+            MonitoredService svc,
+            PecContext pec,
+            String svcInfra,
+            Map<String, Double> ctx,
+            List<ServiceRecommendation> recs,
+            Map<Integer, Application> productsById) {
+        Application app = pec.productId() != null ? productsById.get(pec.productId()) : null;
+        String pcode =
+                app != null
+                        ? app.getCode()
+                        : (pec.productId() != null ? String.valueOf(pec.productId()) : "—");
+        String pname = app != null ? app.getName() : "—";
+        return ResourceSizingCalculator.okdContainer(
+                ctx,
+                recs,
+                pcode,
+                pname,
+                pec.environmentId(),
+                containerResourceTypeLabel(svcInfra),
+                svc.getName() != null && !svc.getName().isBlank() ? svc.getName() : svc.getCode(),
+                svc.getId());
+    }
+
     @Transactional(readOnly = true)
     public ResourceAnalysisResult analyzeResource(AnalyzeRequest req) {
         long startedAt = System.nanoTime();
         CollectTargetAnalysis b = analyzeCollectTarget(req);
+        SnapshotResourceAnalysis snap =
+                new SnapshotResourceAnalysis(
+                        b.infra(),
+                        b.okdId(),
+                        b.vmId(),
+                        null,
+                        b.collectTargetId(),
+                        b.ctx(),
+                        b.recs(),
+                        Math.round(b.loadScore() * 1000.0) / 1000.0,
+                        !b.recs().isEmpty());
+        ResourceSizingRow sizing = buildSizingRowFromSnapshot(snap);
+        List<ServiceRecommendation> effRecs =
+                ResourceCardRecommendationPolicy.effectiveRecommendations(sizing, b.recs());
+        double rawLs = Math.round(b.loadScore() * 1000.0) / 1000.0;
+        double effLs = ResourceCardRecommendationPolicy.effectiveLoadScore(sizing, b.recs(), rawLs);
+        boolean effHi = ResourceCardRecommendationPolicy.effectiveHasIssues(sizing, b.recs());
         long ms = (System.nanoTime() - startedAt) / 1_000_000;
         log.info(
                 "analyze-resource done in {} ms (infraType={}, okdId={}, vmId={}, collectTargetId={}, recs={})",
@@ -274,25 +413,268 @@ public class AnalysisService {
                 b.okdId(),
                 b.vmId(),
                 b.collectTargetId(),
-                b.recs().size());
+                effRecs.size());
         return new ResourceAnalysisResult(
                 b.infra(),
                 b.okdId(),
                 b.vmId(),
                 b.collectTargetId(),
+                effRecs,
+                effLs,
+                effHi);
+    }
+
+    /**
+     * То же самое, что {@link #analyzeResource(AnalyzeRequest)}, но возвращает дополнительно {@code ctx}.
+     *
+     * <p>Используется для сохранения снапшота карточки ресурса: и левая, и правая панель должны
+     * строиться из одного и того же рассчитанного контекста.
+     */
+    @Transactional(readOnly = true)
+    public SnapshotResourceAnalysis analyzeResourceForSnapshot(AnalyzeRequest req) {
+        CollectTargetAnalysis b = analyzeCollectTarget(req);
+        return new SnapshotResourceAnalysis(
+                b.infra(),
+                b.okdId(),
+                b.vmId(),
+                null,
+                b.collectTargetId(),
+                b.ctx(),
                 b.recs(),
                 Math.round(b.loadScore() * 1000.0) / 1000.0,
                 !b.recs().isEmpty());
     }
 
     /**
-     * Таблица As-Is / To-Be. {@code product_id} / {@code environment_id} необязательны (null = все продукты /
-     * все контуры в рамках выбранного продукта). Список типов инфры null = все типы.
+     * Снапшот анализа для сервиса-контейнера OKD (один {@code collect_target} по продукту/контуру).
      */
     @Transactional(readOnly = true)
+    public SnapshotResourceAnalysis analyzeOkdContainerForSnapshot(
+            int containerId,
+            Integer productId,
+            Integer environmentId,
+            OffsetDateTime fromOdt,
+            OffsetDateTime toOdt) {
+        MonitoredService svc =
+                monitoredServiceRepository
+                        .findById(containerId)
+                        .orElseThrow(
+                                () ->
+                                        new IllegalStateException(
+                                                "container не найден: id=" + containerId));
+        Instant from = fromOdt.toInstant();
+        Instant to = toOdt.toInstant();
+        Integer ctId =
+                contextBatchLoader.resolveOkdContainerCollectTargetId(
+                        containerId, productId, environmentId);
+        if (ctId == null) {
+            throw new IllegalStateException(
+                    "Не найден collect_target для container_id="
+                            + containerId
+                            + " в выбранном продукте/контуре");
+        }
+        List<Integer> sid = List.of(svc.getId());
+        Map<Integer, String> inferredInfraByServiceId = contextBatchLoader.inferInfraTypeBatch(sid);
+        Map<String, Double> ctx =
+                new HashMap<>(
+                        metricsAggregationLoader.loadAggregatedForCollectTarget(
+                                from, to, ctId, InfraTypeCodes.OKD_CONTAINER));
+        ctx.putAll(loadThresholdContext());
+        LocalDate endDay = toOdt.toLocalDate();
+        RulesWithTags rwt = loadRulesWithTags();
+        List<RecommendationRule> rules = rwt.rules();
+        Map<Integer, Set<String>> ruleTagsById = rwt.ruleTagsById();
+        Map<String, WindowValue> wctx =
+                windowAggregationLoader.loadForCollectTarget(
+                        endDay, ctId, InfraTypeCodes.OKD_CONTAINER, collectWindowReqs(rules));
+        for (var e : wctx.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue().value() != null) {
+                ctx.put(e.getKey(), e.getValue().value());
+            }
+        }
+        String svcInfra = resolveServiceInfra(null, inferredInfraByServiceId.get(svc.getId()));
+        Set<String> svcTags = new HashSet<>(tagLinkService.containerTags(svc.getId()));
+        ContainerRecsResult cr =
+                evaluateContainerRecommendations(svcInfra, ctx, wctx, svcTags, rules, ruleTagsById);
+        double ls = Math.round(cr.loadScore() * 1000.0) / 1000.0;
+        return new SnapshotResourceAnalysis(
+                InfraTypeCodes.OKD_CONTAINER,
+                null,
+                null,
+                containerId,
+                ctId,
+                ctx,
+                cr.recs(),
+                ls,
+                !cr.recs().isEmpty());
+    }
+
+    /**
+     * «Живой» пересчёт VM/OKD для карточки без записи в снапшот (другой период по кнопке «Обновить»).
+     *
+     * <p>Тот же движок, что и при построении снапшота, плюс строка sizing в одном ответе.
+     */
+    @Transactional(readOnly = true)
+    public ResourceAnalysisPreviewResult previewResourceAnalysis(AnalyzeRequest req) {
+        SnapshotResourceAnalysis a = analyzeResourceForSnapshot(req);
+        ResourceSizingRow sizing = buildSizingRowFromSnapshot(a);
+        double rawLs = Math.round(a.loadScore() * 1000.0) / 1000.0;
+        List<ServiceRecommendation> effRecs =
+                ResourceCardRecommendationPolicy.effectiveRecommendations(sizing, a.recommendations());
+        double effLs = ResourceCardRecommendationPolicy.effectiveLoadScore(sizing, a.recommendations(), rawLs);
+        boolean effHi = ResourceCardRecommendationPolicy.effectiveHasIssues(sizing, a.recommendations());
+        return new ResourceAnalysisPreviewResult(
+                a.infraType(),
+                a.okdId(),
+                a.virtualMachineId(),
+                a.collectTargetId(),
+                effRecs,
+                effLs,
+                effHi,
+                sizing);
+    }
+
+    /**
+     * Строка As-Is/To-Be из уже посчитанного {@link SnapshotResourceAnalysis} — как при сохранении
+     * {@code analysis_sizing_delta} (единая формула с воркером снапшотов).
+     *
+     * <p>Сайзинг строим по тем же правилам, что попадают на карточку после
+     * {@link ResourceCardRecommendationPolicy}: иначе справа остаётся «чужая» Δ по оси (например −22 GiB RAM
+     * от R-VM-RAM-UP-01), а пояснение и список слева уже без этой рекомендации.
+     */
+    public ResourceSizingRow buildSizingRowFromSnapshot(SnapshotResourceAnalysis a) {
+        return alignSizingRowWithCardPolicy(
+                a.recommendations(), recs -> buildSizingRowFromSnapshotWithRecs(a, recs));
+    }
+
+    /**
+     * Один проход калькулятора по подмножеству рекомендаций (для согласования с политикой карточки).
+     */
+    private ResourceSizingRow buildSizingRowFromSnapshotWithRecs(
+            SnapshotResourceAnalysis a, List<ServiceRecommendation> recs) {
+        List<ServiceRecommendation> r = recs == null ? List.of() : recs;
+        String infra = a.infraType();
+        Integer vmId = a.virtualMachineId();
+        Integer okdId = a.okdId();
+        String productCode = "";
+        String productName = "—";
+        Integer environmentId = null;
+        String resourceName = "—";
+        Integer productId = null;
+        if (InfraTypeCodes.VM.equals(infra) && vmId != null) {
+            var v = virtualMachineEntityRepository.listForFilters(null, null).stream()
+                    .filter(x -> vmId.equals(x.getId()))
+                    .findFirst()
+                    .orElse(null);
+            if (v != null) {
+                environmentId = v.getEnvironmentId();
+                productId = v.getProductId();
+                resourceName =
+                        (v.getHostName() != null && !v.getHostName().isBlank())
+                                ? v.getHostName()
+                                : (v.getIp() != null ? v.getIp() : "VM");
+                Application app = productId != null ? productRepository.findById(productId).orElse(null) : null;
+                productCode = app != null ? app.getCode() : String.valueOf(productId);
+                productName = app != null ? app.getName() : "—";
+            }
+        } else if (InfraTypeCodes.OKD.equals(infra) && okdId != null) {
+            var o = okdEntityRepository.listForFilters(null, null).stream()
+                    .filter(x -> okdId.equals(x.getId()))
+                    .findFirst()
+                    .orElse(null);
+            if (o != null) {
+                environmentId = o.getEnvironmentId();
+                productId = o.getProductId();
+                resourceName = o.getNamespace() != null ? o.getNamespace() : "—";
+                Application app = productId != null ? productRepository.findById(productId).orElse(null) : null;
+                productCode = app != null ? app.getCode() : String.valueOf(productId);
+                productName = app != null ? app.getName() : "—";
+            }
+        } else if (InfraTypeCodes.OKD_CONTAINER.equals(infra) && a.containerId() != null) {
+            var svc = monitoredServiceRepository.findById(a.containerId()).orElse(null);
+            if (svc != null) {
+                PecContext pec =
+                        contextBatchLoader
+                                .loadPecContextBatch(List.of(svc.getId()))
+                                .getOrDefault(svc.getId(), new PecContext(null, null));
+                environmentId = pec.environmentId();
+                productId = pec.productId() != null ? pec.productId() : svc.getProductId();
+                resourceName =
+                        svc.getName() != null && !svc.getName().isBlank()
+                                ? svc.getName()
+                                : (svc.getCode() != null ? svc.getCode() : "—");
+                Application app = productId != null ? productRepository.findById(productId).orElse(null) : null;
+                productCode = app != null ? app.getCode() : String.valueOf(productId);
+                productName = app != null ? app.getName() : "—";
+            }
+            String inferred =
+                    contextBatchLoader
+                            .inferInfraTypeBatch(List.of(a.containerId()))
+                            .getOrDefault(a.containerId(), InfraTypeCodes.OKD_CONTAINER);
+            String svcInfra = inferred != null ? inferred : InfraTypeCodes.OKD_CONTAINER;
+            return ResourceSizingCalculator.okdContainer(
+                    a.ctx(),
+                    r,
+                    productCode,
+                    productName,
+                    environmentId,
+                    containerResourceTypeLabel(svcInfra),
+                    resourceName,
+                    a.containerId());
+        }
+        if (InfraTypeCodes.VM.equals(infra) && vmId != null) {
+            return ResourceSizingCalculator.virtualMachine(
+                    a.ctx(), r, productCode, productName, environmentId, resourceName, vmId);
+        }
+        return ResourceSizingCalculator.okdNamespace(
+                a.ctx(), r, productCode, productName, environmentId, resourceName, okdId == null ? -1 : okdId);
+    }
+
+    /**
+     * Фикс-пойнт: дельты строки сайзинга не ссылаются на правила, которые политика карточки отбрасывает.
+     */
+    private ResourceSizingRow alignSizingRowWithCardPolicy(
+            List<ServiceRecommendation> rawRecs,
+            Function<List<ServiceRecommendation>, ResourceSizingRow> buildFromRecs) {
+        List<ServiceRecommendation> raw = rawRecs == null ? List.of() : List.copyOf(rawRecs);
+        ResourceSizingRow sizing = buildFromRecs.apply(raw);
+        for (int i = 0; i < 4; i++) {
+            List<ServiceRecommendation> eff = ResourceCardRecommendationPolicy.effectiveRecommendations(sizing, raw);
+            ResourceSizingRow next = buildFromRecs.apply(eff);
+            if (next.equals(sizing)) {
+                return sizing;
+            }
+            sizing = next;
+        }
+        return sizing;
+    }
+
+    /**
+     * Таблица As-Is / To-Be. {@code product_id} / {@code environment_id} необязательны (null = все продукты /
+     * все контуры в рамках выбранного продукта). Список типов инфры null = все типы.
+     *
+     * <p>При {@code use_latest_analysis_snapshots=true} даты в запросе не нужны: VM/OKD читаются по последнему
+     * успешному снапшоту; контейнеры считаются за окно по умолчанию на сервере.
+     */
+    @Transactional
     public List<ResourceSizingRow> resourceManagement(ResourceManagementRequest req) {
-        Instant from = parseAnalyzeInstant(req.fromTs(), "from_ts");
-        Instant to = parseAnalyzeInstant(req.toTs(), "to_ts");
+        boolean useLatest = Boolean.TRUE.equals(req.useLatestAnalysisSnapshots());
+        Instant from;
+        Instant to;
+        if (useLatest) {
+            from = AnalysisWindowDefaults.analyzeFromInclusiveUtc();
+            to = AnalysisWindowDefaults.analyzeToInclusiveUtc();
+        } else {
+            if (req.fromTs() == null
+                    || req.fromTs().isBlank()
+                    || req.toTs() == null
+                    || req.toTs().isBlank()) {
+                throw new IllegalArgumentException(
+                        "Укажите from_ts и to_ts или включите use_latest_analysis_snapshots");
+            }
+            from = parseAnalyzeInstant(req.fromTs(), "from_ts");
+            to = parseAnalyzeInstant(req.toTs(), "to_ts");
+        }
         boolean onlyWithRecommendations =
                 req.onlyWithRecommendations() == null || req.onlyWithRecommendations();
 
@@ -330,7 +712,9 @@ public class AnalysisService {
                     aggBySvc.computeIfAbsent(r.serviceId(), k -> new HashMap<>()).put(r.metricCode(), r.aggValue());
                 }
 
-                List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
+                RulesWithTags rwt = loadRulesWithTags();
+                List<RecommendationRule> rules = rwt.rules();
+                Map<Integer, Set<String>> ruleTagsById = rwt.ruleTagsById();
                 Map<String, Double> thresholds = loadThresholdContext();
                 // См. комментарий в analyze(): окна по суткам считаем в UTC.
                 LocalDate endDay = to.atZone(ZoneOffset.UTC).toLocalDate();
@@ -338,137 +722,152 @@ public class AnalysisService {
                         windowAggregationLoader.loadForContainers(endDay, serviceIds, collectWindowReqs(rules));
 
                 for (MonitoredService svc : services) {
-                    List<ServiceRecommendation> recs = new ArrayList<>();
-                    double loadScore = 0.0;
-                    Map<String, Double> ctx = new HashMap<>(aggBySvc.getOrDefault(svc.getId(), Map.of()));
+                    // В таблице с фильтром продукт+контур фиксируем тот же контур, что на карточке контейнера.
+                    PecContext pec =
+                            pid != null && eid != null
+                                    ? new PecContext(pid, eid)
+                                    : pecByServiceId.getOrDefault(svc.getId(), new PecContext(null, null));
+                    Integer ctId =
+                            pec.productId() != null && pec.environmentId() != null
+                                    ? contextBatchLoader.resolveOkdContainerCollectTargetId(
+                                            svc.getId(), pec.productId(), pec.environmentId())
+                                    : null;
+                    Map<String, Double> ctx;
+                    Map<String, WindowValue> wctx;
+                    if (ctId != null) {
+                        ctx =
+                                new HashMap<>(
+                                        metricsAggregationLoader.loadAggregatedForCollectTarget(
+                                                from, to, ctId, InfraTypeCodes.OKD_CONTAINER));
+                        wctx =
+                                windowAggregationLoader.loadForCollectTarget(
+                                        endDay, ctId, InfraTypeCodes.OKD_CONTAINER, collectWindowReqs(rules));
+                    } else {
+                        ctx = new HashMap<>(aggBySvc.getOrDefault(svc.getId(), Map.of()));
+                        wctx = windowBySvc.getOrDefault(svc.getId(), Map.of());
+                    }
                     ctx.putAll(thresholds);
-                    Map<String, WindowValue> wctx = windowBySvc.getOrDefault(svc.getId(), Map.of());
                     for (var e : wctx.entrySet()) {
                         if (e.getKey() != null && e.getValue() != null && e.getValue().value() != null) {
                             ctx.put(e.getKey(), e.getValue().value());
                         }
                     }
+                    // Как в analyze(service_id): тип инфры из метрик сервиса, без подмены на «каталоговый» cat.
                     String svcInfra =
-                            cat != null && !cat.isBlank()
-                                    ? cat
-                                    : inferredInfraByServiceId.get(svc.getId());
+                            resolveServiceInfra(null, inferredInfraByServiceId.get(svc.getId()));
                     if (svcInfra == null || !effectiveInfra.contains(svcInfra.toLowerCase(Locale.ROOT))) {
                         continue;
                     }
 
-                    for (RecommendationRule rule : rules) {
-                        if (rule.getFormula() == null || rule.getFormula().isBlank()) {
-                            continue;
-                        }
-                        if (!ruleInfraMatchesService(rule.getInfraType(), svcInfra)) {
-                            continue;
-                        }
-                        String preparedFormula = prepareWindowVars(rule.getFormula());
-                        FormulaEvaluator.Result fr = FormulaEvaluator.evaluate(preparedFormula, ctx);
-                        if (!fr.fired()) {
-                            continue;
-                        }
-                        var used = FormulaEvaluator.extractVars(preparedFormula);
-                        List<FormulaContextEntry> fctx = new ArrayList<>();
-                        for (String k : used) {
-                            if (ctx.containsKey(k)) {
-                                fctx.add(new FormulaContextEntry(k, round6(ctx.get(k))));
-                            }
-                        }
-                        String desc =
-                                rule.getDescription() != null && !rule.getDescription().isBlank()
-                                        ? rule.getDescription()
-                                        : STATUS_LABELS.getOrDefault(rule.getResultStatus(), "");
-                        Coverage cov = coverageForFormula(preparedFormula, wctx);
-                        recs.add(
-                                buildServiceRecommendation(
-                                        rule,
-                                        desc,
-                                        preparedFormula,
-                                        fctx,
-                                        cov.confidence(),
-                                        cov.daysPresent(),
-                                        cov.daysNeeded()));
-                        int prio = rule.getPriority() == null ? 100 : rule.getPriority();
-                        loadScore += (101.0 - Math.min(prio, 100)) / 100.0;
-                    }
-                    recs.sort(Comparator.comparingInt(ServiceRecommendation::ruleId));
-
-                    PecContext pec = pecByServiceId.getOrDefault(svc.getId(), new PecContext(null, null));
+                    Set<String> svcTags = new HashSet<>(tagLinkService.containerTags(svc.getId()));
+                    ContainerRecsResult cr =
+                            evaluateContainerRecommendations(svcInfra, ctx, wctx, svcTags, rules, ruleTagsById);
                     Application app = pec.productId() != null ? products.get(pec.productId()) : null;
                     String pcode = app != null ? app.getCode() : String.valueOf(pec.productId());
                     String pname = app != null ? app.getName() : "—";
                     ResourceSizingRow row =
-                            ResourceSizingCalculator.okdContainer(
-                                    ctx,
-                                    recs,
-                                    pcode,
-                                    pname,
-                                    pec.environmentId(),
-                                    containerResourceTypeLabel(svcInfra),
-                                    svc.getName() != null && !svc.getName().isBlank() ? svc.getName() : svc.getCode(),
-                                    svc.getId());
-                    acc.add(new ScoredSizingRow(row, loadScore, !recs.isEmpty()));
+                            alignSizingRowWithCardPolicy(
+                                    cr.recs(),
+                                    eff ->
+                                            ResourceSizingCalculator.okdContainer(
+                                                    ctx,
+                                                    eff,
+                                                    pcode,
+                                                    pname,
+                                                    pec.environmentId(),
+                                                    containerResourceTypeLabel(svcInfra),
+                                                    svc.getName() != null && !svc.getName().isBlank()
+                                                            ? svc.getName()
+                                                            : svc.getCode(),
+                                                    svc.getId()));
+                    acc.add(new ScoredSizingRow(row, cr.loadScore(), !cr.recs().isEmpty()));
                 }
             }
         }
 
         if (effectiveInfra.contains(InfraTypeCodes.OKD)) {
+            // VM/OKD карточка уже читает снапшоты → таблица должна смотреть туда же.
+            List<AnalysisSnapshotRepository.SnapshotSizingRow> okdRows =
+                    useLatest
+                            ? analysisSnapshotRepository.loadLatestSizingRowsForResourceManagementLatest(
+                                    pid, eid, List.of(InfraTypeCodes.OKD), onlyWithRecommendations)
+                            : analysisSnapshotRepository.loadLatestSizingRowsForResourceManagement(
+                                    pid,
+                                    eid,
+                                    List.of(InfraTypeCodes.OKD),
+                                    from.atOffset(ZoneOffset.UTC),
+                                    to.atOffset(ZoneOffset.UTC),
+                                    onlyWithRecommendations);
+            for (AnalysisSnapshotRepository.SnapshotSizingRow s : okdRows) {
+                acc.add(new ScoredSizingRow(s.row(), s.loadScore(), s.hasRecs()));
+            }
+            OffsetDateTime enqueueFrom =
+                    useLatest
+                            ? AnalysisWindowDefaults.snapshotFromInclusiveUtc()
+                            : from.atOffset(ZoneOffset.UTC);
+            OffsetDateTime enqueueTo =
+                    useLatest
+                            ? AnalysisWindowDefaults.snapshotToInclusiveUtc()
+                            : to.atOffset(ZoneOffset.UTC);
             for (OkdEntityRepository.OkdListRow o : okdEntityRepository.listForFilters(pid, eid)) {
-                CollectTargetAnalysis b =
-                        analyzeCollectTarget(
-                                new AnalyzeRequest(
-                                        req.fromTs(),
-                                        req.toTs(),
-                                        null,
-                                        null,
-                                        null,
-                                        InfraTypeCodes.OKD,
-                                        o.getId(),
-                                        null,
-                                        null));
-                Application app = products.get(o.getProductId());
-                String pcode = app != null ? app.getCode() : String.valueOf(o.getProductId());
-                String pname = app != null ? app.getName() : "—";
-                ResourceSizingRow row =
-                        ResourceSizingCalculator.okdNamespace(
-                                b.ctx(),
-                                b.recs(),
-                                pcode,
-                                pname,
-                                o.getEnvironmentId(),
-                                o.getNamespace() != null ? o.getNamespace() : "—",
-                                o.getId());
-                acc.add(new ScoredSizingRow(row, b.loadScore(), !b.recs().isEmpty()));
+                if (useLatest
+                        && analysisSnapshotRepository.findLatestReadyRunId(
+                                        InfraTypeCodes.OKD, null, o.getId())
+                                != null) {
+                    continue;
+                }
+                analysisSnapshotRepository.enqueueRunIfAbsent(
+                        InfraTypeCodes.OKD,
+                        null,
+                        o.getId(),
+                        enqueueFrom,
+                        enqueueTo,
+                        o.getProductId(),
+                        o.getEnvironmentId(),
+                        null,
+                        "");
             }
         }
 
         if (effectiveInfra.contains(InfraTypeCodes.VM)) {
-            for (VirtualMachineEntityRepository.VmListRow v :
-                    virtualMachineEntityRepository.listForFilters(pid, eid)) {
-                CollectTargetAnalysis b =
-                        analyzeCollectTarget(
-                                new AnalyzeRequest(
-                                        req.fromTs(),
-                                        req.toTs(),
-                                        null,
-                                        null,
-                                        null,
-                                        InfraTypeCodes.VM,
-                                        null,
-                                        v.getId(),
-                                        null));
-                Application app = products.get(v.getProductId());
-                String pcode = app != null ? app.getCode() : String.valueOf(v.getProductId());
-                String pname = app != null ? app.getName() : "—";
-                String rname =
-                        (v.getHostName() != null && !v.getHostName().isBlank())
-                                ? v.getHostName()
-                                : (v.getIp() != null ? v.getIp() : "VM");
-                ResourceSizingRow row =
-                        ResourceSizingCalculator.virtualMachine(
-                                b.ctx(), b.recs(), pcode, pname, v.getEnvironmentId(), rname, v.getId());
-                acc.add(new ScoredSizingRow(row, b.loadScore(), !b.recs().isEmpty()));
+            List<AnalysisSnapshotRepository.SnapshotSizingRow> vmRows =
+                    useLatest
+                            ? analysisSnapshotRepository.loadLatestSizingRowsForResourceManagementLatest(
+                                    pid, eid, List.of(InfraTypeCodes.VM), onlyWithRecommendations)
+                            : analysisSnapshotRepository.loadLatestSizingRowsForResourceManagement(
+                                    pid,
+                                    eid,
+                                    List.of(InfraTypeCodes.VM),
+                                    from.atOffset(ZoneOffset.UTC),
+                                    to.atOffset(ZoneOffset.UTC),
+                                    onlyWithRecommendations);
+            for (AnalysisSnapshotRepository.SnapshotSizingRow s : vmRows) {
+                acc.add(new ScoredSizingRow(s.row(), s.loadScore(), s.hasRecs()));
+            }
+            OffsetDateTime enqueueFrom =
+                    useLatest
+                            ? AnalysisWindowDefaults.snapshotFromInclusiveUtc()
+                            : from.atOffset(ZoneOffset.UTC);
+            OffsetDateTime enqueueTo =
+                    useLatest
+                            ? AnalysisWindowDefaults.snapshotToInclusiveUtc()
+                            : to.atOffset(ZoneOffset.UTC);
+            for (VirtualMachineEntityRepository.VmListRow v : virtualMachineEntityRepository.listForFilters(pid, eid)) {
+                if (useLatest
+                        && analysisSnapshotRepository.findLatestReadyRunId(InfraTypeCodes.VM, v.getId(), null)
+                                != null) {
+                    continue;
+                }
+                analysisSnapshotRepository.enqueueRunIfAbsent(
+                        InfraTypeCodes.VM,
+                        v.getId(),
+                        null,
+                        enqueueFrom,
+                        enqueueTo,
+                        v.getProductId(),
+                        v.getEnvironmentId(),
+                        null,
+                        "");
             }
         }
 
@@ -485,6 +884,99 @@ public class AnalysisService {
 
     private record ScoredSizingRow(ResourceSizingRow row, double loadScore, boolean hasRecommendations) {}
 
+    /**
+     * Если по одному измерению (CPU/RAM/Disk) одновременно сработали рекомендации и на увеличение, и на уменьшение,
+     * для сайзинга и правого блока карточки оставляем только "увеличить".
+     *
+     * <p>Так проще и понятнее пользователю: сначала устраняем симптомы нехватки ресурса, а даунсайз — только когда
+     * нет симптомов. Иначе получаются противоречивые "слева add, справа reduce".
+     */
+    private static List<ServiceRecommendation> dropContradictingSizingRecs(List<ServiceRecommendation> recs) {
+        if (recs == null || recs.isEmpty()) {
+            return recs == null ? List.of() : recs;
+        }
+        Map<String, Boolean> hasAddByDim = new HashMap<>();
+        for (ServiceRecommendation r : recs) {
+            String dim = ResourceSizingCalculatorDim.dimension(r.methodologyCode());
+            if (dim == null) {
+                continue;
+            }
+            String st = r.resultStatus() != null ? r.resultStatus() : "";
+            if (isUpsizeStatus(st, dim)) {
+                hasAddByDim.put(dim, true);
+            }
+        }
+        if (hasAddByDim.isEmpty()) {
+            return recs;
+        }
+        List<ServiceRecommendation> out = new ArrayList<>();
+        for (ServiceRecommendation r : recs) {
+            String dim = ResourceSizingCalculatorDim.dimension(r.methodologyCode());
+            if (dim != null && Boolean.TRUE.equals(hasAddByDim.get(dim))) {
+                String st = r.resultStatus() != null ? r.resultStatus() : "";
+                if (isDownsizeStatus(st, dim)) {
+                    continue;
+                }
+            }
+            out.add(r);
+        }
+        return out;
+    }
+
+    private static boolean isUpsizeStatus(String status, String dim) {
+        String s = status == null ? "" : status;
+        return switch (dim) {
+            case "cpu" -> "add_cpu".equals(s);
+            case "ram" -> "add_ram".equals(s);
+            case "disk" -> "expand_disk".equals(s);
+            default -> false;
+        };
+    }
+
+    private static boolean isDownsizeStatus(String status, String dim) {
+        String s = status == null ? "" : status;
+        return switch (dim) {
+            case "cpu" -> "reduce_cpu".equals(s);
+            case "ram" -> "reduce_ram".equals(s);
+            case "disk" -> "plan_disk_shrink".equals(s);
+            default -> false;
+        };
+    }
+
+    /**
+     * Мини-копия dimension() из ResourceSizingCalculator (приватный метод), чтобы не раздувать его API.
+     * Тут нам нужно только сопоставление кода методологии → измерение.
+     */
+    private static final class ResourceSizingCalculatorDim {
+        static String dimension(String methodologyCode) {
+            if (methodologyCode == null || methodologyCode.isBlank()) {
+                return null;
+            }
+            return switch (methodologyCode) {
+                case "R-SVC-CPU-UP-01",
+                        "R-SVC-CPU-DOWN-01",
+                        "R-VM-CPU-UP-01",
+                        "R-VM-CPU-DOWN-01",
+                        "R-NS-CPU-UP-01",
+                        "R-NS-CPU-DOWN-01" -> "cpu";
+                case "R-SVC-RAM-UP-01",
+                        "R-SVC-RAM-UP-02",
+                        "R-SVC-RAM-DOWN-01",
+                        "R-VM-RAM-UP-01",
+                        "R-VM-RAM-DOWN-01",
+                        "R-NS-RAM-UP-01",
+                        "R-NS-RAM-DOWN-01" -> "ram";
+                case "R-SVC-EPH-UP-01",
+                        "R-SVC-EPH-DOWN-01",
+                        "R-VM-DISK-UP-01",
+                        "R-VM-DISK-DOWN-01",
+                        "R-NS-STOR-UP-01",
+                        "R-NS-STOR-DOWN-01" -> "disk";
+                default -> null;
+            };
+        }
+    }
+
     private static String containerResourceTypeLabel(String infra) {
         if (infra == null) {
             return "Контейнер";
@@ -497,6 +989,11 @@ public class AnalysisService {
             return "Keycloak";
         }
         return "Контейнер OKD";
+    }
+
+    /** Нормализация фильтра типов инфры (дашборд и др. экраны). */
+    public static Set<String> normalizedInfraFilter(List<String> infraTypes) {
+        return normalizeInfraFilter(infraTypes);
     }
 
     private static Set<String> normalizeInfraFilter(List<String> infraTypes) {
@@ -626,12 +1123,105 @@ public class AnalysisService {
             int prio = rule.getPriority() == null ? 100 : rule.getPriority();
             loadScore += (101.0 - Math.min(prio, 100)) / 100.0;
         }
+        recs = dropContradictingSizingRecs(recs);
         recs.sort(Comparator.comparingInt(ServiceRecommendation::ruleId));
         if (InfraTypeCodes.VM.equals(infra)) {
             recs = applyVmGateBlocking(recs);
         }
         return new CollectTargetAnalysis(infra, okdId, vmId, ctId, ctx, recs, loadScore);
     }
+
+    /**
+     * Единый «движок» расчёта рекомендаций для одного сервиса (контейнера). Используется одинаково и в
+     * {@link #analyze(AnalyzeRequest)} (левый блок карточки в UI), и в
+     * {@link #resourceManagement(ResourceManagementRequest)} (правый Sizing-блок). Так список рекомендаций
+     * не «уезжает» между двумя ответами API: правила, теги, окна, фильтры — везде одни и те же.
+     *
+     * <p>Метод возвращает уже отфильтрованный (через {@link #dropContradictingSizingRecs(List)}) и
+     * отсортированный по {@code ruleId} список рекомендаций плюс сводный {@code load_score}.
+     *
+     * <p>{@code static} и package-private, чтобы напрямую покрывать unit-тестами (без Spring-контекста).
+     */
+    static ContainerRecsResult evaluateContainerRecommendations(
+            String svcInfra,
+            Map<String, Double> ctx,
+            Map<String, WindowValue> wctx,
+            Set<String> svcTags,
+            List<RecommendationRule> rules,
+            Map<Integer, Set<String>> ruleTagsById) {
+        List<ServiceRecommendation> recs = new ArrayList<>();
+        double loadScore = 0.0;
+
+        for (RecommendationRule rule : rules) {
+            if (rule.getFormula() == null || rule.getFormula().isBlank()) {
+                continue;
+            }
+            if (svcInfra == null) {
+                continue;
+            }
+            if (!ruleInfraMatchesService(rule.getInfraType(), svcInfra)) {
+                continue;
+            }
+            if (!tagsIntersect(svcTags, ruleTagsById.getOrDefault(rule.getId(), Set.of()))) {
+                continue;
+            }
+            String preparedFormula = prepareWindowVars(rule.getFormula());
+            FormulaEvaluator.Result fr = FormulaEvaluator.evaluate(preparedFormula, ctx);
+            if (!fr.fired()) {
+                continue;
+            }
+            var used = FormulaEvaluator.extractVars(preparedFormula);
+            List<FormulaContextEntry> fctx = new ArrayList<>();
+            for (String k : used) {
+                if (ctx.containsKey(k)) {
+                    fctx.add(new FormulaContextEntry(k, round6(ctx.get(k))));
+                }
+            }
+            String desc =
+                    rule.getDescription() != null && !rule.getDescription().isBlank()
+                            ? rule.getDescription()
+                            : STATUS_LABELS.getOrDefault(rule.getResultStatus(), "");
+            Coverage cov = coverageForFormula(preparedFormula, wctx);
+            recs.add(
+                    buildServiceRecommendation(
+                            rule, desc, preparedFormula, fctx, cov.confidence(), cov.daysPresent(), cov.daysNeeded()));
+            int prio = rule.getPriority() == null ? 100 : rule.getPriority();
+            loadScore += (101.0 - Math.min(prio, 100)) / 100.0;
+        }
+
+        List<ServiceRecommendation> filtered = new ArrayList<>(dropContradictingSizingRecs(recs));
+        filtered.sort(Comparator.comparingInt(ServiceRecommendation::ruleId));
+        return new ContainerRecsResult(filtered, loadScore);
+    }
+
+    /**
+     * Тип инфры для сервиса: если запрос явно указывает {@code infra_type} — используем его, иначе
+     * берём «по умолчанию» из батч-заглядки {@link AnalysisContextBatchLoader#inferInfraTypeBatch(List)}.
+     * Один helper для обеих веток ({@link #analyze} и {@link #resourceManagement}), чтобы они никогда
+     * не разъезжались.
+     */
+    private static String resolveServiceInfra(String requestedInfra, String inferredInfra) {
+        if (requestedInfra != null && !requestedInfra.isBlank()) {
+            return requestedInfra;
+        }
+        return inferredInfra;
+    }
+
+    /**
+     * Загрузить все правила с формулами вместе с их тегами (по rule_id → Set&lt;tag_code&gt;).
+     * Извлечено в helper, чтобы и {@link #analyze}, и {@link #resourceManagement} грузили это
+     * одинаково (в одной из веток раньше это делалось, в другой — нет, и рекомендации расходились).
+     */
+    private RulesWithTags loadRulesWithTags() {
+        List<RecommendationRule> rules = recommendationRuleRepository.findEnabledWithFormula();
+        Map<Integer, Set<String>> ruleTagsById = new HashMap<>();
+        for (RecommendationRule r : rules) {
+            ruleTagsById.put(r.getId(), new HashSet<>(tagLinkService.ruleTags(r.getId())));
+        }
+        return new RulesWithTags(rules, ruleTagsById);
+    }
+
+    private record RulesWithTags(List<RecommendationRule> rules, Map<Integer, Set<String>> ruleTagsById) {}
 
     static boolean tagsIntersect(Set<String> a, Set<String> b) {
         if (a == null || b == null || a.isEmpty() || b.isEmpty()) {

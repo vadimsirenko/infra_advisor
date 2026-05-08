@@ -27,6 +27,16 @@ public final class ResourceSizingCalculator {
     private static final Set<String> VM_DOWNSIZE_CODES =
             Set.of("R-VM-CPU-DOWN-01", "R-VM-RAM-DOWN-01", "R-VM-DISK-DOWN-01");
 
+    /** Даунсайз сервиса в OKD и квот namespace: те же blocked_by, что выставляет движок (напр. мало данных). */
+    private static final Set<String> CONTAINER_AND_NS_DOWNSIZE_CODES =
+            Set.of(
+                    "R-SVC-CPU-DOWN-01",
+                    "R-SVC-RAM-DOWN-01",
+                    "R-SVC-EPH-DOWN-01",
+                    "R-NS-CPU-DOWN-01",
+                    "R-NS-RAM-DOWN-01",
+                    "R-NS-STOR-DOWN-01");
+
     private ResourceSizingCalculator() {}
 
     public static ResourceSizingRow okdContainer(
@@ -38,9 +48,11 @@ public final class ResourceSizingCalculator {
             String resourceTypeLabel,
             String resourceName,
             int containerId) {
-        double cpuAsIs = d(ctx, "CPU_LIMITS");
-        double ramAsIsMiB = d(ctx, "RAM_LIMITS");
-        double fsLimitB = d(ctx, "FS_LIMIT");
+        // Для контейнеров лимиты CPU/RAM/ephemeral могут "прыгать" в окне (рестарты/роллауты).
+        // Для sizing берём максимум за окно, если он доступен в контексте, чтобы не занижать As-Is.
+        double cpuAsIs = dFirst(ctx, "CPU_LIMITS__MAX__W30", "CPU_LIMITS");
+        double ramAsIsMiB = dFirst(ctx, "RAM_LIMITS__MAX__W30", "RAM_LIMITS");
+        double fsLimitB = dFirst(ctx, "FS_LIMIT__MAX__W30", "FS_LIMIT");
 
         double cpuToBe = cpuAsIs;
         double ramToBeMiB = ramAsIsMiB;
@@ -94,13 +106,13 @@ public final class ResourceSizingCalculator {
 
         Map<String, ServiceRecommendation> w = winners(recs);
         ServiceRecommendation c;
-        if ((c = w.get("cpu")) != null && !blockedDownVm(c)) {
+        if ((c = w.get("cpu")) != null && !blockedDownSizing(c)) {
             cpuToBe = vmCpuToBe(c.methodologyCode(), ctx, cpuAsIs);
         }
-        if ((c = w.get("ram")) != null && !blockedDownVm(c)) {
+        if ((c = w.get("ram")) != null && !blockedDownSizing(c)) {
             ramToBeMiB = vmRamToBeMiB(c.methodologyCode(), ctx, ramAsIsMiB);
         }
-        if ((c = w.get("disk")) != null && !blockedDownVm(c)) {
+        if ((c = w.get("disk")) != null && !blockedDownSizing(c)) {
             diskToBeMiB = vmDiskToBeMiB(c.methodologyCode(), ctx, diskAsIsMiB);
         }
 
@@ -296,7 +308,7 @@ public final class ResourceSizingCalculator {
             if (dim == null) {
                 continue;
             }
-            if (blockedDownVm(r)) {
+            if (blockedDownSizing(r)) {
                 continue;
             }
             out.merge(dim, r, (a, b) -> a.ruleId() <= b.ruleId() ? a : b);
@@ -304,8 +316,16 @@ public final class ResourceSizingCalculator {
         return out;
     }
 
-    private static boolean blockedDownVm(ServiceRecommendation r) {
-        if (r.methodologyCode() == null || !VM_DOWNSIZE_CODES.contains(r.methodologyCode())) {
+    /**
+     * Даунсайз не применяем в sizing, если движок пометил рекомендацию {@code blocked_by} (gate VM, неполные
+     * окна у контейнера и т.д.) — иначе слева видим «заблокировано», справа — уже пересчитанный To-Be.
+     */
+    private static boolean blockedDownSizing(ServiceRecommendation r) {
+        String code = r.methodologyCode();
+        if (code == null || code.isBlank()) {
+            return false;
+        }
+        if (!VM_DOWNSIZE_CODES.contains(code) && !CONTAINER_AND_NS_DOWNSIZE_CODES.contains(code)) {
             return false;
         }
         return r.blockedBy() != null && !r.blockedBy().isEmpty();
@@ -321,6 +341,7 @@ public final class ResourceSizingCalculator {
                     "R-NS-CPU-UP-01",
                     "R-NS-CPU-DOWN-01" -> "cpu";
             case "R-SVC-RAM-UP-01",
+                    "R-SVC-RAM-UP-02",
                     "R-SVC-RAM-DOWN-01",
                     "R-VM-RAM-UP-01",
                     "R-VM-RAM-DOWN-01",
@@ -343,8 +364,10 @@ public final class ResourceSizingCalculator {
         }
         double peak = d(ctx, "CPU_USAGE__MAX__W30");
         return switch (code) {
-            case "R-SVC-CPU-UP-01" -> ceilRatio(peak, t);
-            case "R-SVC-CPU-DOWN-01" -> Math.max(ceilRatio(peak, t), Math.ceil(cpuAsIs * 0.75 - 1e-9));
+            // Для контейнеров CPU лимит может быть дробным (например 0.2 core), поэтому НЕ округляем до целых.
+            // Иначе "даунсайз" почти всегда упирается в 1 core и выглядит как апсайз (как в кейсе пользователя).
+            case "R-SVC-CPU-UP-01" -> Math.max(ratio(peak, t), cpuAsIs);
+            case "R-SVC-CPU-DOWN-01" -> Math.max(ratio(peak, t), cpuAsIs * 0.75);
             default -> cpuAsIs;
         };
     }
@@ -355,9 +378,16 @@ public final class ResourceSizingCalculator {
             t = 0.75;
         }
         double peak = d(ctx, "RAM_USAGE__MAX__W30");
+        double kRestart = d(ctx, "K_ram_restart_step");
+        if (kRestart <= 0) {
+            kRestart = 1.25;
+        }
         return switch (code) {
-            case "R-SVC-RAM-UP-01" -> ceilRatio(peak, t);
-            case "R-SVC-RAM-DOWN-01" -> Math.max(ceilRatio(peak, t), Math.ceil(ramAsIsMiB * 0.85 - 1e-9));
+            // Для контейнеров RAM лимиты обычно целочисленные MiB, но округление "вверх" мешает даунсайзу
+            // и даёт скачки. Считаем без ceil, а округление остаётся только на выводе (см. row()).
+            case "R-SVC-RAM-UP-01" -> Math.max(ratio(peak, t), ramAsIsMiB);
+            case "R-SVC-RAM-UP-02" -> Math.max(ratio(peak, t), ramAsIsMiB * kRestart);
+            case "R-SVC-RAM-DOWN-01" -> Math.max(ratio(peak, t), ramAsIsMiB * 0.85);
             default -> ramAsIsMiB;
         };
     }
@@ -369,8 +399,8 @@ public final class ResourceSizingCalculator {
         }
         double peak = d(ctx, "FS_USAGE__MAX__W30");
         return switch (code) {
-            case "R-SVC-EPH-UP-01" -> ceilRatio(peak, t);
-            case "R-SVC-EPH-DOWN-01" -> Math.max(ceilRatio(peak, t), Math.ceil(fsLimitB * 0.75 - 1e-9));
+            case "R-SVC-EPH-UP-01" -> Math.max(ratio(peak, t), fsLimitB);
+            case "R-SVC-EPH-DOWN-01" -> Math.max(ratio(peak, t), fsLimitB * 0.75);
             default -> fsLimitB;
         };
     }
@@ -474,11 +504,34 @@ public final class ResourceSizingCalculator {
         return v == null || v.isNaN() || v.isInfinite() ? 0.0 : v;
     }
 
+    private static double dFirst(Map<String, Double> ctx, String... keys) {
+        if (keys == null) {
+            return 0.0;
+        }
+        for (String k : keys) {
+            if (k == null || k.isBlank()) {
+                continue;
+            }
+            double v = d(ctx, k);
+            if (Double.isFinite(v) && v > 0) {
+                return v;
+            }
+        }
+        return 0.0;
+    }
+
     private static double ceilRatio(double value, double ratio) {
         if (value <= 0 || ratio <= 0) {
             return 0.0;
         }
         return Math.ceil(value / ratio - 1e-9);
+    }
+
+    private static double ratio(double value, double ratio) {
+        if (value <= 0 || ratio <= 0) {
+            return 0.0;
+        }
+        return value / ratio;
     }
 
     private static double mibToGib(double mib) {

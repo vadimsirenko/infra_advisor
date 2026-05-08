@@ -169,4 +169,31 @@ public interface MonitoredServiceRepository extends JpaRepository<MonitoredServi
                     """,
             nativeQuery = true)
     ServiceViewRow findServiceViewById(@Param("id") int id);
+
+    @Query(
+            value =
+                    """
+                    SELECT
+                        s.id   AS id,
+                        s.code AS code,
+                        s.name AS name,
+                        pec.product_id     AS productId,
+                        pec.environment_id AS environmentId,
+                        'okd_container' AS infraType,
+                        p.id        AS okdPodId,
+                        p.replic_count AS replicCount,
+                        o.id        AS okdId,
+                        o.namespace AS namespace
+                    FROM container s
+                    JOIN okd_pod p ON p.container_id = s.id
+                    JOIN okd o ON o.id = p.okd_id
+                    JOIN product_environment pec ON pec.id = o.product_environment_id
+                    WHERE s.id = :id
+                      AND pec.environment_id = :environmentId
+                    ORDER BY p.id
+                    LIMIT 1
+                    """,
+            nativeQuery = true)
+    ServiceViewRow findServiceViewByIdAndEnvironmentId(
+            @Param("id") int id, @Param("environmentId") int environmentId);
 }

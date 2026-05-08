@@ -133,6 +133,8 @@ public final class OpsDtos {
     /** Одна строка журнала {@code collector_run_log} для UI/мониторинга. */
     public record CollectorRunLogRow(
             int id,
+            /** Тип задания: metrics (сбор метрик) или analysis (анализ). */
+            String taskType,
             String collectorType,
             /** Подпись для колонки «Источник»: «Запрос метрик» или «Собрать все». */
             String triggerSource,
@@ -194,6 +196,7 @@ public final class OpsDtos {
     public static CollectorRunLogRow fromCollectorRun(CollectorRunLog e) {
         return new CollectorRunLogRow(
                 e.getId(),
+                e.getTaskType(),
                 e.getCollectorType(),
                 triggerSourceLabel(e.getTriggerSource()),
                 e.getDays() != null ? e.getDays() : 0,
@@ -226,6 +229,8 @@ public final class OpsDtos {
         }
         return switch (raw) {
             case "cron", "date_range" -> "Собрать все";
+            case "analysis_all" -> "Запуск анализа (все)";
+            case "analysis" -> "Запуск анализа";
             default -> "Запрос метрик";
         };
     }

@@ -130,18 +130,10 @@
               <span class="material-symbols-outlined card-head__icon" aria-hidden="true">travel_explore</span>
               <div>
                 <div class="card-title card-title--inline">Анализ рекомендаций</div>
-                <p class="card-lead">Выберите период и срез по продукту или контуру — затем запустите расчёт правил.</p>
+                <p class="card-lead">Срез по продукту и контуру. Для VM и OKD используются последние готовые снапшоты; для контейнеров — скользящее окно на сервере (как в методологии).</p>
               </div>
             </div>
             <div class="analyze-filters">
-              <div class="filter-group">
-                <label class="filter-label">С даты</label>
-                <input type="date" class="cf-input" x-model="fromDate" x-ref="dashFromDate">
-              </div>
-              <div class="filter-group">
-                <label class="filter-label">По дату</label>
-                <input type="date" class="cf-input" x-model="toDate" x-ref="dashToDate">
-              </div>
               <div class="filter-group">
                 <label class="filter-label">Продукт</label>
                 <select class="cf-select" x-model="filterProduct" x-ref="dashProduct" @change="onProductChange()">
@@ -209,14 +201,14 @@
           <div x-show="!loading && !analyzed" class="empty-state empty-state--card mt-16">
             <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">touch_app</span>
             <p class="empty-state__title">Готовы к анализу</p>
-            <p class="empty-state__text">Задайте период и фильтры, затем нажмите «Запустить анализ» — появятся карточки сервисов с рекомендациями.</p>
+            <p class="empty-state__text">Выберите продукт, контур и типы инфры, затем нажмите «Запустить анализ».</p>
           </div>
 
           <!-- Результаты: 0 рекомендаций -->
           <div x-show="analyzed && !loading && results.length === 0" class="empty-state empty-state--card empty-state--success mt-16">
             <span class="material-symbols-outlined empty-state__icon" aria-hidden="true">check_circle</span>
             <p class="empty-state__title">Нет срабатываний</p>
-            <p class="empty-state__text">За выбранный период данных нет или все сервисы в пределах нормы.</p>
+            <p class="empty-state__text">Нет данных по снапшотам или все объекты в пределах нормы.</p>
           </div>
 
           <!-- Карточки сервисов -->
@@ -225,8 +217,8 @@
               <div class="svc-card svc-card--clickable"
                    :class="(r.has_issues ? 'svc-card--issues' : 'svc-card--ok') + ' ' + ('svc-card--t-' + String(r.infra_type || 'unknown').toLowerCase())"
                    @click="r.kind==='container'
-                      ? $store.nav.goResource('container', r.service_id, fromDate, toDate)
-                      : $store.nav.goResource(r.resource_type, r.resource_id, fromDate, toDate)"
+                      ? $store.nav.goResource('container', r.service_id)
+                      : $store.nav.goResource(r.resource_type, r.resource_id)"
                    title="Открыть карточку ресурса">
 
                 <!-- Шапка карточки -->
@@ -262,7 +254,7 @@
                 </div>
 
                 <!-- Норма -->
-                <div x-show="!r.has_issues" class="rec-ok">✓ Нет рекомендаций за период</div>
+                <div x-show="!r.has_issues" class="rec-ok">✓ Нет рекомендаций</div>
 
                 <!-- Список рекомендаций -->
                 <div x-show="r.has_issues" class="rec-list">
@@ -332,7 +324,7 @@
               <div class="rm-filters-card-head__left">
                 <div class="rm-filters-title-block">
                   <div class="rm-filters-title-row">
-                    <div class="card-title card-title--inline rm-filters-heading">Параметры анализа</div>
+                    <div class="card-title card-title--inline rm-filters-heading">Результаты анализа</div>
                   </div>
                 </div>
               </div>
@@ -348,14 +340,6 @@
               </div>
             </div>
             <div class="analyze-filters">
-              <div class="filter-group">
-                <label class="filter-label">С даты</label>
-                <input type="date" class="cf-input" x-model="fromDate" x-ref="rmFromDate">
-              </div>
-              <div class="filter-group">
-                <label class="filter-label">По дату</label>
-                <input type="date" class="cf-input" x-model="toDate" x-ref="rmToDate">
-              </div>
               <div class="filter-group">
                 <label class="filter-label">Продукт</label>
                 <select class="cf-select" x-model="filterProduct" x-ref="rmProduct" @change="onProductChange()">
@@ -564,6 +548,11 @@
                 <template x-if="tab==='containers'">
                   <th>Имя</th>
                 </template>
+                <template x-if="tab==='containers'">
+                  <th title="Сколько pod’ов с этим контейнером нашёл Prometheus (поле okd_pod.replic_count). Это не число реплик Deployment.">
+                    Кол-во реплик
+                  </th>
+                </template>
                 <template x-if="tab==='apps'">
                   <th>Код</th>
                 </template>
@@ -578,14 +567,19 @@
               </tr></thead>
               <tbody>
                 <template x-if="filtered.length === 0">
-                  <tr><td colspan="6" class="empty-cell">Нет данных</td></tr>
+                  <tr>
+                    <td class="empty-cell"
+                        :colspan="tab==='containers' ? 5 : (tab==='apps' ? 3 : 3)">
+                      Нет данных
+                    </td>
+                  </tr>
                 </template>
                 <template x-for="s in filtered" :key="tab==='containers'
                       ? (String(s.id) + ':' + String(s.environment_id ?? '') + ':' + String(s.okd_id ?? s.okdId ?? '') + ':' + String(s.okd_pod_id ?? s.okdPodId ?? ''))
                       : s.id">
                   <tr class="clickable-row"
                       @click="
-                        tab==='containers' ? $store.nav.goService(s.id)
+                        tab==='containers' ? $store.nav.goService(s.id, null, null, { env: (s.environment_id ?? ''), product: (s.product_id ?? '') })
                         : tab==='okd' ? $store.nav.goResource('okd', s.id)
                         : tab==='vm' ? $store.nav.goResource('vm', s.id)
                         : tab==='apps' ? $store.nav.goResource('app', s.id)
@@ -596,6 +590,9 @@
                     </template>
                     <template x-if="tab==='containers'">
                       <td x-text="s.name || '—'"></td>
+                    </template>
+                    <template x-if="tab==='containers'">
+                      <td class="rm-num" x-text="(s.replic_count != null ? s.replic_count : '—')"></td>
                     </template>
                     <template x-if="tab==='apps'">
                       <td><code class="code-badge" x-text="(productCode(s.product_id) + '-' + envCode(s.environment_id))"></code></td>
@@ -627,8 +624,8 @@
             <span class="badge-infra" x-text="service?.infra_type || ''"></span>
             <span x-show="service?.infra_type==='okd_container' && service?.replic_count!=null"
                   class="badge-infra"
-                  title="Число реплик (по okd_pod.replic_count)"
-                  x-text="'replicas: ' + (service?.replic_count ?? '—')"></span>
+                  title="Сколько pod’ов с этим контейнером нашёл Prometheus (по okd_pod.replic_count). Это не число реплик Deployment."
+                  x-text="'pods: ' + (service?.replic_count ?? '—')"></span>
             <span x-show="service" class="svc-detail-meta">
               <span x-text="productName(service?.product_id)"></span>
               <span class="sep">/</span>
@@ -645,6 +642,11 @@
               <!-- Панель выбора периода -->
               <div class="card svc-period-panel mb-16">
                 <div class="svc-period-inner">
+                  <div class="filter-group filter-group--full" x-show="livePreviewMode" style="flex-basis:100%;margin-bottom:8px">
+                    <div class="rec-ok" style="background:#fff8e1;color:#795548;padding:10px 12px;border-radius:8px;font-size:14px">
+                      Это предпросмотр: правила пересчитаны за даты ниже и <strong>не пишутся</strong> в снапшот. Чтобы снова увидеть сохранённый анализ, верните те же даты, что у снапшота, и нажмите «Обновить».
+                    </div>
+                  </div>
                   <div class="filter-group">
                     <label class="filter-label">Период с</label>
                     <input type="date" class="cf-input" x-model="fromDate">
@@ -673,12 +675,17 @@
 
               <!-- Рекомендации -->
               <div class="card mb-16">
-                <div class="card-title">Рекомендации за период</div>
+                <div class="card-title">Рекомендации</div>
 
                 <div x-show="reloading" class="spinner mt-16" style="margin:16px auto 20px"></div>
 
                 <template x-if="!reloading">
                   <div>
+                    <!-- VM/OKD: снапшот ещё не готов -->
+                    <div x-show="snapshotStatus==='QUEUED'" class="rec-ok" style="padding:16px">
+                      ⏳ Данные анализа ещё считаются (снапшот). Обновите страницу позже.
+                    </div>
+
                     <!-- Индикатор нагрузки -->
                     <div x-show="loadScore > 0" class="load-bar-wrap" style="padding:8px 16px 12px">
                       <div class="load-bar-label">
@@ -694,7 +701,7 @@
 
                     <!-- Норма -->
                     <div x-show="!hasIssues && recommendations.length === 0" class="rec-ok" style="padding:16px">
-                      ✓ Нет рекомендаций за выбранный период
+                      ✓ Нет рекомендаций
                     </div>
 
                     <!-- 2 колонки: слева правила, справа — описание рекомендации (как в «Управление ресурсами») -->
@@ -758,15 +765,15 @@
                           <div class="rec-side">
                             <div class="rec-side-block">
                               <div class="rec-side-h">Текущий сайзинг (As-Is)</div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
+                              <div class="rec-side-row">
                                 <span class="rec-side-k">CPU</span>
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.cpu_as_is, 'cpu')"></span>
                               </div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
+                              <div class="rec-side-row">
                                 <span class="rec-side-k">RAM (GiB)</span>
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.ram_as_is, 'ram')"></span>
                               </div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
+                              <div class="rec-side-row">
                                 <span class="rec-side-k" x-text="diskLabel() + ' (GiB)'"></span>
                                 <span class="rec-side-v" x-text="fmtCardSizing(sizingRow.hdd_as_is, 'hdd')"></span>
                               </div>
@@ -792,53 +799,53 @@
                               <div class="rec-side-h">Как считали (формула + подстановка)</div>
 
                               <!-- CPU -->
-                              <template x-if="hasNonZeroDelta(sizingRow.cpu_delta) && firstRecByStatus(['add_cpu','reduce_cpu'])">
+                              <template x-if="hasNonZeroDelta(sizingRow.cpu_delta) && winnerRecByDim('cpu')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h">CPU</div>
                                   <div class="rec-mini-meta">
-                                    <code x-text="firstRecByStatus(['add_cpu','reduce_cpu']).methodology_code || ''"></code>
+                                    <code x-text="winnerRecByDim('cpu').methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(winnerRecByDim('cpu'), (sizingRow.cpu_to_be_exact ?? sizingRow.cpu_to_be), (sizingRow.cpu_delta_exact ?? sizingRow.cpu_delta), 3, '')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.resultLine || ''"></div>
+                                       x-text="explainToBe(winnerRecByDim('cpu'), (sizingRow.cpu_to_be_exact ?? sizingRow.cpu_to_be), (sizingRow.cpu_delta_exact ?? sizingRow.cpu_delta), 3, '')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['add_cpu','reduce_cpu']), sizingRow.cpu_to_be, sizingRow.cpu_delta, 3, '')?.paramsLine"></div>
+                                       x-show="explainToBe(winnerRecByDim('cpu'), (sizingRow.cpu_to_be_exact ?? sizingRow.cpu_to_be), (sizingRow.cpu_delta_exact ?? sizingRow.cpu_delta), 3, '')?.paramsLine"
+                                       x-text="explainToBe(winnerRecByDim('cpu'), (sizingRow.cpu_to_be_exact ?? sizingRow.cpu_to_be), (sizingRow.cpu_delta_exact ?? sizingRow.cpu_delta), 3, '')?.paramsLine"></div>
                                 </div>
                               </template>
 
                               <!-- RAM -->
-                              <template x-if="hasNonZeroDelta(sizingRow.ram_delta) && firstRecByStatus(['add_ram','reduce_ram'])">
+                              <template x-if="hasNonZeroDelta(sizingRow.ram_delta) && winnerRecByDim('ram')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h">RAM</div>
                                   <div class="rec-mini-meta">
-                                    <code x-text="firstRecByStatus(['add_ram','reduce_ram']).methodology_code || ''"></code>
+                                    <code x-text="winnerRecByDim('ram').methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(winnerRecByDim('ram'), (sizingRow.ram_to_be_exact ?? sizingRow.ram_to_be), (sizingRow.ram_delta_exact ?? sizingRow.ram_delta), 2, ' GiB')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.resultLine || ''"></div>
+                                       x-text="explainToBe(winnerRecByDim('ram'), (sizingRow.ram_to_be_exact ?? sizingRow.ram_to_be), (sizingRow.ram_delta_exact ?? sizingRow.ram_delta), 2, ' GiB')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['add_ram','reduce_ram']), sizingRow.ram_to_be, sizingRow.ram_delta, 2, ' GiB')?.paramsLine"></div>
+                                       x-show="explainToBe(winnerRecByDim('ram'), (sizingRow.ram_to_be_exact ?? sizingRow.ram_to_be), (sizingRow.ram_delta_exact ?? sizingRow.ram_delta), 2, ' GiB')?.paramsLine"
+                                       x-text="explainToBe(winnerRecByDim('ram'), (sizingRow.ram_to_be_exact ?? sizingRow.ram_to_be), (sizingRow.ram_delta_exact ?? sizingRow.ram_delta), 2, ' GiB')?.paramsLine"></div>
                                 </div>
                               </template>
 
                               <!-- HDD -->
-                              <template x-if="hasNonZeroDelta(sizingRow.hdd_delta) && firstRecByStatus(['expand_disk','plan_disk_shrink'])">
+                              <template x-if="hasNonZeroDelta(sizingRow.hdd_delta) && winnerRecByDim('disk')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h" x-text="diskLabel()"></div>
                                   <div class="rec-mini-meta">
-                                    <code x-text="firstRecByStatus(['expand_disk','plan_disk_shrink']).methodology_code || ''"></code>
+                                    <code x-text="winnerRecByDim('disk').methodology_code || ''"></code>
                                   </div>
                                   <div class="rec-mini-formula"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.symbolic || '—'"></div>
+                                       x-text="explainToBe(winnerRecByDim('disk'), (sizingRow.hdd_to_be_exact ?? sizingRow.hdd_to_be), (sizingRow.hdd_delta_exact ?? sizingRow.hdd_delta), 2, ' GiB')?.symbolic || '—'"></div>
                                   <div class="rec-mini-ctx"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.resultLine || ''"></div>
+                                       x-text="explainToBe(winnerRecByDim('disk'), (sizingRow.hdd_to_be_exact ?? sizingRow.hdd_to_be), (sizingRow.hdd_delta_exact ?? sizingRow.hdd_delta), 2, ' GiB')?.resultLine || ''"></div>
                                   <div class="rec-mini-ctx"
-                                       x-show="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.paramsLine"
-                                       x-text="explainToBe(firstRecByStatus(['expand_disk','plan_disk_shrink']), sizingRow.hdd_to_be, sizingRow.hdd_delta, 2, ' GiB')?.paramsLine"></div>
+                                       x-show="explainToBe(winnerRecByDim('disk'), (sizingRow.hdd_to_be_exact ?? sizingRow.hdd_to_be), (sizingRow.hdd_delta_exact ?? sizingRow.hdd_delta), 2, ' GiB')?.paramsLine"
+                                       x-text="explainToBe(winnerRecByDim('disk'), (sizingRow.hdd_to_be_exact ?? sizingRow.hdd_to_be), (sizingRow.hdd_delta_exact ?? sizingRow.hdd_delta), 2, ' GiB')?.paramsLine"></div>
                                 </div>
                               </template>
                             </div>
@@ -1259,10 +1266,13 @@
             </div>
             <div class="collector-page-head__actions">
               <button type="button" class="btn btn-primary" :disabled="loading || running" @mousedown.prevent="openLaunchModal()">
-                Запуск…
+                Сбор метрик
+              </button>
+              <button type="button" class="btn btn-secondary" :disabled="loading || running || analysisRunning" @mousedown.prevent="openAnalysisModal()">
+                Запуск анализа
               </button>
               <button type="button" class="btn btn-warn" :disabled="loading" @mousedown.prevent="openCleanupModal()">
-                Очистка…
+                Очистка журнала
               </button>
             </div>
           </div>
@@ -1337,6 +1347,7 @@
                 <thead>
                   <tr>
                     <th>ID</th>
+                    <th>Тип</th>
                     <th>Коллектор</th>
                     <th>Продукт</th>
                     <th>Контур</th>
@@ -1352,13 +1363,7 @@
                     <th class="th-sort" @mousedown.prevent="setSort('status')">
                       Статус <span class="th-sort__ico" x-text="sortIcon('status')"></span>
                     </th>
-                    <th title="Строк в metrics" class="th-sort" @mousedown.prevent="setSort('service_metrics_count')">
-                      Серв. <span class="th-sort__ico" x-text="sortIcon('service_metrics_count')"></span>
-                    </th>
-                    <th title="Строк в app_metrics" class="th-sort" @mousedown.prevent="setSort('app_metrics_count')">
-                      App <span class="th-sort__ico" x-text="sortIcon('app_metrics_count')"></span>
-                    </th>
-                    <th>Ошибка</th>
+                    <!-- Серв./App/Ошибка перенесены в панель справа (детали прогона) -->
                   </tr>
                 </thead>
                 <tbody>
@@ -1366,6 +1371,11 @@
                     <tr class="collector-run-row" :class="{ 'collector-run-row--active': selectedRun && selectedRun.id === row.id }"
                         @mousedown.prevent="selectRun(row)">
                       <td x-text="row.id"></td>
+                      <td>
+                        <span class="badge-infra"
+                              style="background:#f1f5f9;color:#334155"
+                              x-text="(row.task_type === 'analysis' ? 'Анализ' : 'Сбор метрик')"></span>
+                      </td>
                       <td><code class="code-badge" x-text="row.collector_type"></code></td>
                       <td class="desc-cell" style="font-size:12px" x-text="productLabel(row)"></td>
                       <td class="desc-cell" style="font-size:12px" x-text="environmentLabel(row)"></td>
@@ -1375,9 +1385,6 @@
                       <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.started_at)"></td>
                       <td class="desc-cell" style="white-space:nowrap;font-size:12px" x-text="fmtTs(row.completed_at)"></td>
                       <td><span :class="statusClass(row.status)" x-text="row.status"></span></td>
-                      <td x-text="row.service_metrics_count"></td>
-                      <td x-text="row.app_metrics_count"></td>
-                      <td class="desc-cell" style="max-width:220px;font-size:11px" x-text="row.error_message || '—'"></td>
                     </tr>
                   </template>
                 </tbody>
@@ -1400,7 +1407,7 @@
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
                 <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">delete_sweep</span>
-                <h3 id="collector-cleanup-title" class="app-modal-title">Очистить журнал</h3>
+                <h3 id="collector-cleanup-title" class="app-modal-title">Очистка журнала</h3>
               </div>
               <div class="app-modal-panel__body">
                 <p class="app-modal-text">
@@ -1467,7 +1474,7 @@
 
           <!-- Подтверждение «Собрать все» — через appConfirmAsk() (confirm.js), как остальные диалоги вместо window.confirm. -->
 
-          <!-- Модалка: запуск сбора -->
+          <!-- Модалка: сбор метрик -->
           <div x-show="launchModalOpen"
                x-cloak
                class="app-modal-backdrop"
@@ -1479,7 +1486,7 @@
             <div class="app-modal-panel app-modal-panel--wide" @click.stop>
               <div class="app-modal-panel__head">
                 <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">play_circle</span>
-                <h3 id="collector-launch-title" class="app-modal-title">Запуск сбора</h3>
+                <h3 id="collector-launch-title" class="app-modal-title">Сбор метрик</h3>
               </div>
               <div class="app-modal-panel__body collector-launch-modal-body">
                 <div class="collector-drawer__section">
@@ -1567,6 +1574,100 @@
             </div>
           </div>
 
+          <!-- Модалка: запуск анализа -->
+          <div x-show="analysisModalOpen"
+               x-cloak
+               class="app-modal-backdrop"
+               x-effect="$store.appModal.sync('analysis-launch', analysisModalOpen)"
+               role="dialog"
+               aria-modal="true"
+               aria-labelledby="analysis-launch-title"
+               @keydown.escape.window="analysisModalOpen && !analysisRunning && closeAnalysisModal()">
+            <div class="app-modal-panel app-modal-panel--wide" @click.stop>
+              <div class="app-modal-panel__head">
+                <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">query_stats</span>
+                <h3 id="analysis-launch-title" class="app-modal-title">Запуск анализа</h3>
+              </div>
+              <div class="app-modal-panel__body collector-launch-modal-body">
+                <div class="collector-drawer__section">
+                  <div class="collector-drawer__h">Период</div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-from-modal">С</label>
+                    <input id="analysis-run-from-modal" type="date" class="cf-input cf-input--date" x-model="analysisFromDate">
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-to-modal">По</label>
+                    <input id="analysis-run-to-modal" type="date" class="cf-input cf-input--date" x-model="analysisToDate">
+                  </div>
+                  <div class="collector-detail-actions">
+                    <button type="button" class="btn btn-primary" :disabled="!canStartAnalysisAll" @mousedown.prevent="startAnalysisAll()">
+                      Пересчитать все
+                    </button>
+                  </div>
+                  <p class="hint" style="margin-top:8px;color:#94a3b8">
+                    В очередь попадут <strong>все</strong> VM, namespace OKD и контейнеры OKD из каталога (связанные через PEC), на выбранный период — без ограничения продуктом и контуром.
+                  </p>
+                </div>
+
+                <div class="collector-drawer__section">
+                  <div class="collector-drawer__h">Фильтры запуска</div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-product-modal">Продукт</label>
+                    <select id="analysis-run-product-modal" class="cf-select" x-model="analysisProductId" @change="onAnalysisProductChange()">
+                      <option value="">Выберите продукт</option>
+                      <template x-for="p in products" :key="p.id">
+                        <option :value="String(p.id)" x-text="p.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-env-modal">Контур</label>
+                    <select id="analysis-run-env-modal" class="cf-select" x-model="analysisEnvId" :disabled="!analysisEnvEnabled" @change="onAnalysisEnvChange()">
+                      <option value="">Выберите контур</option>
+                      <template x-for="e in envs" :key="e.id">
+                        <option :value="String(e.id)" x-text="e.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-infra-modal">Тип</label>
+                    <select id="analysis-run-infra-modal" class="cf-select" x-model="analysisInfraType" :disabled="!analysisInfraEnabled" @change="onAnalysisInfraChange()">
+                      <option value="">Выберите тип</option>
+                      <option value="okd">OKD namespace</option>
+                      <option value="vm">VM</option>
+                      <option value="okd_container">Контейнер (OKD)</option>
+                    </select>
+                  </div>
+                  <div class="collector-drawer__row">
+                    <label class="filter-label" for="analysis-run-object-modal">Объект</label>
+                    <select id="analysis-run-object-modal" class="cf-select" x-model="analysisObjectId" :disabled="!analysisObjectEnabled">
+                      <option value="">Все</option>
+                      <template x-for="o in analysisObjectsForRun" :key="o.id">
+                        <option :value="String(o.id)" x-text="analysisObjectLabel(o)"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="collector-detail-actions">
+                    <button type="button" class="btn btn-primary" :disabled="!canStartAnalysis" @mousedown.prevent="startAnalysis()">
+                      Пересчитать
+                    </button>
+                    <button type="button" class="btn btn-secondary" :disabled="analysisRunning || loading" @mousedown.prevent="resetAnalysisFilters()">
+                      Сбросить
+                    </button>
+                  </div>
+                  <p class="hint" style="margin-top:10px;color:#94a3b8">
+                    Анализ пересчитывается в фоне (очередь). Результаты появятся в карточках и в «Управление ресурсами» после завершения.
+                  </p>
+                </div>
+              </div>
+              <div class="app-modal-panel__footer">
+                <button type="button" class="btn btn-secondary" :disabled="analysisRunning" @mousedown.prevent="closeAnalysisModal()">
+                  Закрыть
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Панель справа: только детали выбранного прогона -->
           <div x-show="drawerOpen"
                x-cloak
@@ -1638,7 +1739,23 @@
 
                   <div class="collector-detail-block">
                     <div class="collector-detail-h">Ошибка (если есть)</div>
-                    <pre class="collector-detail-pre" x-text="selectedRun.error_message || '—'"></pre>
+                    <div style="display:flex;gap:8px;align-items:flex-start">
+                      <textarea class="cf-input"
+                                style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; min-height: 96px; resize: vertical"
+                                readonly
+                                @focus="$event.target.select()"
+                                x-text="selectedRun.error_message || ''"></textarea>
+                      <button type="button"
+                              class="btn btn-secondary btn-sm"
+                              title="Скопировать текст ошибки"
+                              @mousedown.prevent="
+                                navigator.clipboard.writeText(selectedRun.error_message || '')
+                                  .then(() => appToast('Ошибка скопирована', { variant: 'success' }))
+                                  .catch(() => appToast('Не удалось скопировать', { variant: 'warn' }));
+                              ">
+                        Копировать
+                      </button>
+                    </div>
                   </div>
 
                   <div class="collector-detail-block">

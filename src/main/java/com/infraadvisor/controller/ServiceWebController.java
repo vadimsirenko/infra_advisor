@@ -99,8 +99,15 @@ public class ServiceWebController {
     @Operation(summary = "Контейнер по идентификатору")
     @OpenApiDoc.GetById
     @GetMapping("/service/{id}")
-    public MonitoredServiceViewRow getService(@PathVariable int id) {
-        MonitoredServiceRepository.ServiceViewRow row = monitoredServiceRepository.findServiceViewById(id);
+    public MonitoredServiceViewRow getService(
+            @PathVariable int id,
+            @RequestParam(required = false) String environmentId,
+            @RequestParam(required = false, name = "environment_id") String environmentIdSnake) {
+        Integer eid = RequestParamInt.optionalInt(environmentId, environmentIdSnake);
+        MonitoredServiceRepository.ServiceViewRow row =
+                eid != null
+                        ? monitoredServiceRepository.findServiceViewByIdAndEnvironmentId(id, eid)
+                        : monitoredServiceRepository.findServiceViewById(id);
         if (row == null) {
             throw new NotFoundException("service");
         }

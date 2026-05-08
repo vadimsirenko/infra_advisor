@@ -94,6 +94,7 @@ public class CollectorScheduledRunService {
         for (CollectorGroupRow g : groups) {
             CollectorRunLog run = new CollectorRunLog();
             run.setCollectorType("prometheus");
+            run.setTaskType("metrics");
             run.setTriggerSource(triggerSource);
             run.setDays(dayCount);
             run.setDateSliceFrom(fromDay);
