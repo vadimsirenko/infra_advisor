@@ -1191,7 +1191,21 @@ function pageResourceDetail() {
 
         if (type === 'container') {
           this.service = await get('/service/' + rid);
-          this._collectTargetId = null;
+          // Для контейнера collect_target зависит от контура (okd_id).
+          // Берём тот, который соответствует environment_id сервиса, чтобы метрики «за период»
+          // и рекомендации считались по одному и тому же контексту.
+          try {
+            const pid = this.service?.product_id;
+            const eid = this.service?.environment_id;
+            if (pid != null && eid != null) {
+              const ct = await get(`/collect-target/resolve?infra_type=okd_container&container_id=${encodeURIComponent(this.service.id)}&product_id=${encodeURIComponent(pid)}&environment_id=${encodeURIComponent(eid)}`);
+              this._collectTargetId = ct?.collect_target_id ?? null;
+            } else {
+              this._collectTargetId = null;
+            }
+          } catch (_) {
+            this._collectTargetId = null;
+          }
         } else if (type === 'vm') {
           const vmId = Number(rid);
           const vms = await get('/virtual-machine/');
@@ -1763,8 +1777,13 @@ function pageResourceDetail() {
       const to    = encodeURIComponent(this.toDate   + 'T23:59:59');
       let metrics = [];
       if (type === 'container') {
-        const svcId = this.service.id;
-        metrics = await get(`/metric/?service_id=${svcId}&from_ts=${from}&to_ts=${to}`);
+        // Для контейнеров предпочтительнее collect_target_id, иначе можно смешать разные контуры.
+        if (this._collectTargetId) {
+          metrics = await get(`/metric/?collect_target_id=${this._collectTargetId}&from_ts=${from}&to_ts=${to}`);
+        } else {
+          const svcId = this.service.id;
+          metrics = await get(`/metric/?service_id=${svcId}&from_ts=${from}&to_ts=${to}`);
+        }
       } else if (type === 'okd' || type === 'vm') {
         if (!this._collectTargetId) { this.charts = []; return; }
         metrics = await get(`/metric/?collect_target_id=${this._collectTargetId}&from_ts=${from}&to_ts=${to}`);

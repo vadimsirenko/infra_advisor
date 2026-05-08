@@ -188,7 +188,7 @@ public class CollectorRunWorker {
 
             List<Integer> objectIds =
                     resolveObjectIds(infra, productId, envId, containerId, okdId, vmId, metricId);
-            TaskPlan plan = buildPrometheusTasks(infra, objectIds, metricId);
+            TaskPlan plan = buildPrometheusTasks(infra, objectIds, metricId, productId, envId, okdId);
             List<Task> tasks = plan.tasks();
 
             int pointsWritten = 0;
@@ -408,7 +408,13 @@ public class CollectorRunWorker {
     /**
      * Собирает пары (collect_target, metric) для одного прогона; считает «тихие» пропуски для {@link #describeNoTasks}.
      */
-    private TaskPlan buildPrometheusTasks(String infra, List<Integer> objectIds, Integer metricId) {
+    private TaskPlan buildPrometheusTasks(
+            String infra,
+            List<Integer> objectIds,
+            Integer metricId,
+            Integer productId,
+            Integer envId,
+            Integer okdIdFromRun) {
         List<Task> tasks = new ArrayList<>();
         int objectsConsidered = 0;
         int skippedNoCollectTarget = 0;
@@ -418,7 +424,7 @@ public class CollectorRunWorker {
                 continue;
             }
             objectsConsidered++;
-            Integer ctId = resolveCollectTargetId(infra, oid);
+            Integer ctId = resolveCollectTargetId(infra, oid, productId, envId, okdIdFromRun);
             if (ctId == null) {
                 skippedNoCollectTarget++;
                 continue;
@@ -435,26 +441,56 @@ public class CollectorRunWorker {
         return new TaskPlan(tasks, objectsConsidered, skippedNoCollectTarget, skippedNoEnabledMetrics);
     }
 
-    private Integer resolveCollectTargetId(String infra, int objectId) {
+    private Integer resolveCollectTargetId(
+            String infra, int objectId, Integer productId, Integer envId, Integer okdIdFromRun) {
         return switch (infra) {
             case "vm" -> okdVmMetricCollectService.resolveOrInsertVmCollectTarget(objectId);
             case "okd" -> okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(objectId);
             case "okd_container" ->
-                    resolveOkdContainerTargetId(objectId);
+                    resolveOkdContainerTargetId(objectId, productId, envId, okdIdFromRun);
             default -> null;
         };
     }
 
-    private Integer resolveOkdContainerTargetId(int containerId) {
-        // Prefer new model: collect_target keyed by (okd_id, container_id)
-        Integer okdId =
-                jdbc.query(
-                                "SELECT okd_id FROM okd_pod WHERE container_id = ? ORDER BY id DESC LIMIT 1",
-                                (rs, i) -> (Integer) rs.getObject(1),
-                                containerId)
-                        .stream()
-                        .findFirst()
-                        .orElse(null);
+    private Integer resolveOkdContainerTargetId(
+            int containerId, Integer productId, Integer envId, Integer okdIdFromRun) {
+        // Для okd_container collect_target уникален по (okd_id, container_id).
+        // Ошибка старого поведения: брать "последний okd_id" по okd_pod без учёта контура —
+        // это приводит к тому, что метрики разных namespace попадают в один collect_target_id.
+        Integer okdId = okdIdFromRun;
+        if (okdId == null && productId != null && envId != null) {
+            okdId =
+                    jdbc.query(
+                                    """
+                                    SELECT op.okd_id
+                                    FROM okd_pod op
+                                    JOIN okd o ON o.id = op.okd_id
+                                    JOIN product_environment pe ON pe.id = o.product_environment_id
+                                    WHERE op.container_id = ?
+                                      AND pe.product_id = ?
+                                      AND pe.environment_id = ?
+                                    ORDER BY op.id DESC
+                                    LIMIT 1
+                                    """,
+                                    (rs, i) -> (Integer) rs.getObject(1),
+                                    containerId,
+                                    productId,
+                                    envId)
+                            .stream()
+                            .findFirst()
+                            .orElse(null);
+        }
+        if (okdId == null) {
+            // fallback: если контекст контура неизвестен (legacy), берём последний okd_id как раньше
+            okdId =
+                    jdbc.query(
+                                    "SELECT okd_id FROM okd_pod WHERE container_id = ? ORDER BY id DESC LIMIT 1",
+                                    (rs, i) -> (Integer) rs.getObject(1),
+                                    containerId)
+                            .stream()
+                            .findFirst()
+                            .orElse(null);
+        }
         if (okdId != null) {
             Integer id =
                     jdbc.query(
@@ -626,7 +662,10 @@ public class CollectorRunWorker {
         if (!objectIds.isEmpty()) {
             Integer oid0 = objectIds.get(0);
             sb.append(", first_object_id=").append(oid0);
-            Integer ct0 = oid0 != null ? resolveCollectTargetId(infra, oid0) : null;
+            Integer ct0 =
+                    oid0 != null
+                            ? resolveCollectTargetId(infra, oid0, productId, envId, okdId)
+                            : null;
             sb.append(", first_collect_target_id=").append(ct0);
         }
         return sb.toString();
