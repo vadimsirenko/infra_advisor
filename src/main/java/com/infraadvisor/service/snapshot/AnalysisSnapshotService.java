@@ -6,20 +6,35 @@ import com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow;
 import com.infraadvisor.dto.AnalyzeDtos.ServiceRecommendation;
 import com.infraadvisor.dto.ResourceDetailSnapshotDtos.SnapshotResponse;
 import com.infraadvisor.dto.ResourceDetailSnapshotDtos.SnapshotStatus;
+import com.infraadvisor.dto.ResourceDetailSnapshotDtos.TriggeredRuleSnapshot;
+import com.infraadvisor.dto.ResourceDetailSnapshotDtos.WinnerRuleSnapshot;
+import com.infraadvisor.dto.ResourceSnapshotDtos.RankedFiredRule;
+import com.infraadvisor.dto.ResourceSnapshotDtos.ResourceSnapshotBundle;
+import com.infraadvisor.dto.ResourceSnapshotDtos.WinnerRuleRow;
 import com.infraadvisor.repository.OkdEntityRepository;
 import com.infraadvisor.repository.RecommendationRuleRepository;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
 import com.infraadvisor.service.AnalysisService;
+import com.infraadvisor.service.OkdVmMetricCollectService;
 import com.infraadvisor.service.ResourceCardRecommendationPolicy;
+import com.infraadvisor.service.ResourceSizingCalculator;
 import com.infraadvisor.service.analysis.AnalysisWindowDefaults;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,13 +46,16 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AnalysisSnapshotService {
 
     private final AnalysisSnapshotRepository repo;
+    private final ResourceAnalysisSnapshotRepository resourceSnapshotRepo;
     private final AnalysisService analysisService;
     private final VirtualMachineEntityRepository virtualMachineEntityRepository;
     private final OkdEntityRepository okdEntityRepository;
     private final RecommendationRuleRepository recommendationRuleRepository;
+    private final OkdVmMetricCollectService okdVmMetricCollectService;
 
     /**
      * Снапшот карточки VM/OKD.
@@ -54,6 +72,18 @@ public class AnalysisSnapshotService {
         boolean useLatest =
                 (fromTs == null || fromTs.isBlank()) && (toTs == null || toTs.isBlank());
         if (useLatest) {
+            if (InfraTypeCodes.VM.equals(infra) && vmId != null) {
+                var snap = resourceSnapshotRepo.findLatestByVirtualMachineId(vmId);
+                if (snap.isPresent()) {
+                    return buildSnapshotResponseFromBundle(snap.get(), null);
+                }
+            }
+            if (InfraTypeCodes.OKD.equals(infra) && okdId != null) {
+                var snap = resourceSnapshotRepo.findLatestByOkdId(okdId);
+                if (snap.isPresent()) {
+                    return buildSnapshotResponseFromBundle(snap.get(), null);
+                }
+            }
             Long latestId = repo.findLatestReadyRunId(infra, vmId, okdId);
             if (latestId != null) {
                 return buildReadySnapshotResponse(latestId);
@@ -73,7 +103,6 @@ public class AnalysisSnapshotService {
         // Данных нет — ставим в очередь.
         Integer productId = null;
         Integer environmentId = null;
-        Integer collectTargetId = null;
         if (InfraTypeCodes.VM.equals(infra) && vmId != null) {
             var v = virtualMachineEntityRepository.listForFilters(null, null).stream()
                     .filter(x -> vmId.equals(x.getId()))
@@ -95,15 +124,125 @@ public class AnalysisSnapshotService {
             }
         }
 
+        Integer ctResolved = resolveCollectTargetIdForVmOkdEnqueue(infra, vmId, okdId);
+        if (ctResolved == null) {
+            throw new IllegalStateException(
+                    "Не удалось определить collect_target для снапшота: infra_type="
+                            + infra
+                            + " vm_id="
+                            + vmId
+                            + " okd_id="
+                            + okdId);
+        }
+
         String rulesVersion = computeRulesVersionBestEffort();
-        Long runId = repo.enqueueRunIfAbsent(infra, vmId, okdId, from, to, productId, environmentId, collectTargetId, rulesVersion);
+        Long runId =
+                repo.enqueueRunIfAbsent(
+                        infra, vmId, okdId, from, to, productId, environmentId, ctResolved, rulesVersion);
         return new SnapshotResponse(
                 SnapshotStatus.QUEUED,
                 runId,
                 null,
-                rulesVersion,
                 null,
+                rulesVersion,
+                ctResolved,
                 List.of(),
+                List.of(),
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                null,
+                from.toString(),
+                to.toString());
+    }
+
+    /**
+     * Снапшот карточки сервиса-контейнера: {@code serviceId} — это {@code monitored_service.id} в
+     * {@code analysis_run.container_id} / {@code resource_analysis_snapshot.container_id}.
+     *
+     * <p>В очередь ставим только {@code okd_container}; для docker/keycloak — только чтение уже сохранённого
+     * снэпшота (если появится общий воркер — поведение расширится).
+     */
+    @Transactional
+    public SnapshotResponse getOrEnqueueServiceContainerSnapshot(
+            String infraType,
+            int serviceId,
+            int productId,
+            int environmentId,
+            Integer collectTargetIdHint,
+            String fromTs,
+            String toTs) {
+        String infra = normalizeInfra(infraType);
+        boolean useLatest =
+                (fromTs == null || fromTs.isBlank()) && (toTs == null || toTs.isBlank());
+        if (useLatest) {
+            var snap = resourceSnapshotRepo.findLatestByServiceContainer(serviceId, productId, environmentId);
+            if (snap.isPresent()) {
+                return buildSnapshotResponseFromBundle(snap.get(), null);
+            }
+            Long latestId = repo.findLatestReadyRunIdOkdContainer(serviceId);
+            if (latestId != null) {
+                return buildReadySnapshotResponse(latestId);
+            }
+        } else {
+            OffsetDateTime from = parseTsUtc(fromTs, "from_ts");
+            OffsetDateTime to = parseTsUtc(toTs, "to_ts");
+            Long readyId = repo.findReadyRunIdOkdContainer(serviceId, from, to);
+            if (readyId != null) {
+                return buildReadySnapshotResponse(readyId);
+            }
+        }
+        if (!InfraTypeCodes.OKD_CONTAINER.equals(infra)) {
+            return new SnapshotResponse(
+                    SnapshotStatus.READY,
+                    null,
+                    null,
+                    null,
+                    computeRulesVersionBestEffort(),
+                    null,
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    Map.of(),
+                    null,
+                    0.0,
+                    false,
+                    null,
+                    null);
+        }
+        Integer ctId =
+                collectTargetIdHint != null
+                        ? collectTargetIdHint
+                        : analysisService.resolveOkdContainerCollectTargetId(serviceId, productId, environmentId);
+        if (ctId == null) {
+            throw new IllegalStateException(
+                    "Не найден collect_target для сервиса id="
+                            + serviceId
+                            + " в продукте id="
+                            + productId
+                            + " и контуре id="
+                            + environmentId);
+        }
+        OffsetDateTime from =
+                useLatest ? AnalysisWindowDefaults.snapshotFromInclusiveUtc() : parseTsUtc(fromTs, "from_ts");
+        OffsetDateTime to =
+                useLatest ? AnalysisWindowDefaults.snapshotToInclusiveUtc() : parseTsUtc(toTs, "to_ts");
+        String rulesVersion = computeRulesVersionBestEffort();
+        Long runId =
+                repo.enqueueRunIfAbsentOkdContainer(
+                        serviceId, ctId, from, to, productId, environmentId, rulesVersion);
+        return new SnapshotResponse(
+                SnapshotStatus.QUEUED,
+                runId,
+                null,
+                null,
+                rulesVersion,
+                ctId,
+                List.of(),
+                List.of(),
+                List.of(),
+                Map.of(),
                 null,
                 null,
                 null,
@@ -114,26 +253,114 @@ public class AnalysisSnapshotService {
     private SnapshotResponse buildReadySnapshotResponse(long readyId) {
         var run = repo.loadRun(readyId);
         var params = repo.loadRunParams(readyId);
-        var recs = repo.loadRecommendations(readyId);
-        var sizing = repo.loadSizingRow(readyId);
+        Integer ctId = run != null ? run.collectTargetId() : null;
+        if (ctId != null) {
+            var bundle = resourceSnapshotRepo.loadBundleByCollectTargetId(ctId);
+            if (bundle.isPresent()) {
+                return buildSnapshotResponseFromBundle(bundle.get(), readyId);
+            }
+        }
+        // Снэпшот в БД ещё не записан (например, только что успешный прогон) — отдаём заголовок из analysis_run.
         String af = params != null && params.fromTs() != null ? params.fromTs().toString() : null;
         String at = params != null && params.toTs() != null ? params.toTs().toString() : null;
-        var effRecs = ResourceCardRecommendationPolicy.effectiveRecommendations(sizing, recs);
-        double rawLs = run != null && run.loadScore() != null ? run.loadScore() : 0.0;
-        double effLs = ResourceCardRecommendationPolicy.effectiveLoadScore(sizing, recs, rawLs);
-        boolean hasIssues = ResourceCardRecommendationPolicy.effectiveHasIssues(sizing, recs);
+        double effLs = run != null && run.loadScore() != null ? run.loadScore() : 0.0;
+        boolean hasIssues = run != null && Boolean.TRUE.equals(run.hasIssues());
         return new SnapshotResponse(
                 SnapshotStatus.READY,
                 readyId,
+                null,
                 run == null ? null : run.completedAt(),
                 run == null ? "" : run.rulesVersion(),
-                run == null ? null : run.collectTargetId(),
-                effRecs,
-                sizing,
+                ctId,
+                List.of(),
+                List.of(),
+                List.of(),
+                Map.of(),
+                null,
                 effLs,
                 hasIssues,
                 af,
                 at);
+    }
+
+    private SnapshotResponse buildSnapshotResponseFromBundle(ResourceSnapshotBundle b, Long runId) {
+        List<RankedFiredRule> orderedFired = reorderFiredWithWinnersFirst(b.firedRules(), b.winnerRules());
+        List<TriggeredRuleSnapshot> tr = new ArrayList<>();
+        List<ServiceRecommendation> fired = new ArrayList<>();
+        int rank = 1;
+        for (RankedFiredRule row : orderedFired) {
+            tr.add(new TriggeredRuleSnapshot(rank, row.recommendation()));
+            fired.add(row.recommendation());
+            rank++;
+        }
+        List<WinnerRuleSnapshot> wr =
+                b.winnerRules().stream()
+                        .map(w -> new WinnerRuleSnapshot(w.axis(), w.recommendation()))
+                        .toList();
+        return new SnapshotResponse(
+                SnapshotStatus.READY,
+                runId,
+                b.snapshotId(),
+                b.analyzedAt(),
+                b.rulesVersion(),
+                b.collectTargetId(),
+                fired,
+                tr,
+                wr,
+                b.metricContext(),
+                b.sizingRow(),
+                b.loadScore(),
+                b.hasIssues(),
+                b.fromTs() != null ? b.fromTs().toString() : null,
+                b.toTs() != null ? b.toTs().toString() : null);
+    }
+
+    /**
+     * Победители по осям сайзинга (WINNER в БД) — в начале списка FIRED для API карточки: один снэпшот, слева первым
+     * идёт то же правило, что и справа в блоке по оси и в дельте.
+     *
+     * <p>Порядок осей фиксирован: cpu → ram → disk; затем остальные сработавшие — в исходном порядке снэпшота.
+     */
+    static List<RankedFiredRule> reorderFiredWithWinnersFirst(List<RankedFiredRule> fired, List<WinnerRuleRow> winners) {
+        if (fired == null || fired.isEmpty()) {
+            return fired == null ? List.of() : List.copyOf(fired);
+        }
+        if (winners == null || winners.isEmpty()) {
+            return List.copyOf(fired);
+        }
+        Map<Integer, RankedFiredRule> firstFiredRowByRuleId = new LinkedHashMap<>();
+        for (RankedFiredRule r : fired) {
+            firstFiredRowByRuleId.putIfAbsent(r.recommendation().ruleId(), r);
+        }
+        List<RankedFiredRule> head = new ArrayList<>();
+        Set<Integer> placed = new LinkedHashSet<>();
+        List<String> axisOrder = List.of("cpu", "ram", "disk");
+        for (String axis : axisOrder) {
+            for (WinnerRuleRow w : winners) {
+                if (w.axis() == null) {
+                    continue;
+                }
+                if (!axis.equalsIgnoreCase(w.axis().trim())) {
+                    continue;
+                }
+                int ruleId = w.recommendation().ruleId();
+                RankedFiredRule hit = firstFiredRowByRuleId.get(ruleId);
+                if (hit != null && placed.add(ruleId)) {
+                    head.add(hit);
+                }
+                break;
+            }
+        }
+        List<RankedFiredRule> tail = new ArrayList<>();
+        for (RankedFiredRule r : fired) {
+            if (!placed.contains(r.recommendation().ruleId())) {
+                tail.add(r);
+            }
+        }
+        List<RankedFiredRule> out = new ArrayList<>(head.size() + tail.size());
+        out.addAll(head);
+        out.addAll(tail);
+        return List.copyOf(out);
     }
 
     /** Принудительно поставить пересчёт снапшотов в очередь (даже если снапшоты уже есть). */
@@ -156,11 +383,23 @@ public class AnalysisSnapshotService {
         if (wantAll) {
             // Все VM и OKD, игнорируя фильтры infraType.
             for (var v : virtualMachineEntityRepository.listForFilters(null, null)) {
-                repo.enqueueRunForce(InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), null, rulesVersion);
+                Integer ct = okdVmMetricCollectService.resolveOrInsertVmCollectTarget(v.getId());
+                if (ct == null) {
+                    log.warn("enqueueRecompute: пропуск VM id={} — нет collect_target", v.getId());
+                    continue;
+                }
+                repo.enqueueRunForce(
+                        InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), ct, rulesVersion);
                 queued++;
             }
             for (var o : okdEntityRepository.listForFilters(null, null)) {
-                repo.enqueueRunForce(InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), null, rulesVersion);
+                Integer ct = okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(o.getId());
+                if (ct == null) {
+                    log.warn("enqueueRecompute: пропуск OKD id={} — нет collect_target", o.getId());
+                    continue;
+                }
+                repo.enqueueRunForce(
+                        InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), ct, rulesVersion);
                 queued++;
             }
             return queued;
@@ -174,13 +413,25 @@ public class AnalysisSnapshotService {
             if (objectId != null) {
                 var v = virtualMachineEntityRepository.listForFilters(null, null).stream().filter(x -> objectId.equals(x.getId())).findFirst().orElse(null);
                 if (v != null) {
-                    repo.enqueueRunForce(InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), null, rulesVersion);
+                    Integer ct = okdVmMetricCollectService.resolveOrInsertVmCollectTarget(v.getId());
+                    if (ct == null) {
+                        log.warn("enqueueRecompute: пропуск VM id={} — нет collect_target", v.getId());
+                        return 0;
+                    }
+                    repo.enqueueRunForce(
+                            InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), ct, rulesVersion);
                     return 1;
                 }
                 return 0;
             }
             for (var v : virtualMachineEntityRepository.listForFilters(productId, environmentId)) {
-                repo.enqueueRunForce(InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), null, rulesVersion);
+                Integer ct = okdVmMetricCollectService.resolveOrInsertVmCollectTarget(v.getId());
+                if (ct == null) {
+                    log.warn("enqueueRecompute: пропуск VM id={} — нет collect_target", v.getId());
+                    continue;
+                }
+                repo.enqueueRunForce(
+                        InfraTypeCodes.VM, v.getId(), null, from, to, v.getProductId(), v.getEnvironmentId(), ct, rulesVersion);
                 queued++;
             }
             return queued;
@@ -190,16 +441,39 @@ public class AnalysisSnapshotService {
         if (objectId != null) {
             var o = okdEntityRepository.listForFilters(null, null).stream().filter(x -> objectId.equals(x.getId())).findFirst().orElse(null);
             if (o != null) {
-                repo.enqueueRunForce(InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), null, rulesVersion);
+                Integer ct = okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(o.getId());
+                if (ct == null) {
+                    log.warn("enqueueRecompute: пропуск OKD id={} — нет collect_target", o.getId());
+                    return 0;
+                }
+                repo.enqueueRunForce(
+                        InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), ct, rulesVersion);
                 return 1;
             }
             return 0;
         }
         for (var o : okdEntityRepository.listForFilters(productId, environmentId)) {
-            repo.enqueueRunForce(InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), null, rulesVersion);
+            Integer ct = okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(o.getId());
+            if (ct == null) {
+                log.warn("enqueueRecompute: пропуск OKD id={} — нет collect_target", o.getId());
+                continue;
+            }
+            repo.enqueueRunForce(
+                    InfraTypeCodes.OKD, null, o.getId(), from, to, o.getProductId(), o.getEnvironmentId(), ct, rulesVersion);
             queued++;
         }
         return queued;
+    }
+
+    /** Цель сбора для постановки analysis_run в очередь (одна строка на collect_target в БД). */
+    private Integer resolveCollectTargetIdForVmOkdEnqueue(String infra, Integer vmId, Integer okdId) {
+        if (InfraTypeCodes.VM.equals(infra) && vmId != null) {
+            return okdVmMetricCollectService.resolveOrInsertVmCollectTarget(vmId);
+        }
+        if (InfraTypeCodes.OKD.equals(infra) && okdId != null) {
+            return okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(okdId);
+        }
+        return null;
     }
 
     /**
@@ -244,9 +518,9 @@ public class AnalysisSnapshotService {
                             null);
             a = analysisService.analyzeResourceForSnapshot(areq);
         }
-        ResourceSizingRow sizing = analysisService.buildSizingRowFromSnapshot(a);
-        List<ServiceRecommendation> storeRecs =
-                ResourceCardRecommendationPolicy.effectiveRecommendations(sizing, a.recommendations());
+        AnalysisService.SnapshotSizingAlignment align = analysisService.buildSizingAlignmentFromSnapshot(a);
+        ResourceSizingRow sizing = align.sizingRow();
+        List<ServiceRecommendation> eff = align.effectiveRecommendationsForSizing();
         double effLoad =
                 ResourceCardRecommendationPolicy.effectiveLoadScore(sizing, a.recommendations(), a.loadScore());
         boolean effIssues = ResourceCardRecommendationPolicy.effectiveHasIssues(sizing, a.recommendations());
@@ -275,14 +549,69 @@ public class AnalysisSnapshotService {
             environmentId = p.environmentId();
         }
 
-        repo.replaceRunRecommendations(runId, storeRecs);
-        repo.replaceRunSizing(runId, a.collectTargetId(), sizing);
+        Integer ct = a.collectTargetId();
+        if (ct == null) {
+            throw new IllegalStateException("collect_target_id обязателен для сохранения снэпшота, runId=" + runId);
+        }
+        Map<Integer, Integer> priMap =
+                recommendationRuleRepository.findEnabledWithFormula().stream()
+                        .collect(
+                                Collectors.toMap(
+                                        r -> r.getId(),
+                                        r -> r.getPriority() == null ? 100 : r.getPriority(),
+                                        (x, y) -> x));
+        List<ServiceRecommendation> firedOrdered = List.of();
+        if (ResourceCardRecommendationPolicy.hasMaterialSizingChange(sizing)) {
+            firedOrdered =
+                    a.recommendations().stream()
+                            .sorted(
+                                    Comparator.comparingInt(
+                                                    (ServiceRecommendation r) ->
+                                                            priMap.getOrDefault(r.ruleId(), Integer.MAX_VALUE))
+                                            .thenComparingInt(ServiceRecommendation::ruleId))
+                            .toList();
+        }
+        Map<String, ServiceRecommendation> winners = new LinkedHashMap<>();
+        Map<String, ServiceRecommendation> winMap = ResourceSizingCalculator.sizingWinnersMap(eff);
+        for (String ax : List.of("cpu", "ram", "disk")) {
+            if (!ResourceCardRecommendationPolicy.hasNonZeroAxisDelta(sizing, ax)) {
+                continue;
+            }
+            ServiceRecommendation w = winMap.get(ax);
+            if (w != null) {
+                winners.put(ax, w);
+            }
+        }
+        Map<String, Double> metricCtx = new LinkedHashMap<>();
+        for (var e : a.ctx().entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && Double.isFinite(e.getValue())) {
+                metricCtx.put(e.getKey(), e.getValue());
+            }
+        }
+        String rulesVer = computeRulesVersionBestEffort();
+        resourceSnapshotRepo.replaceSnapshot(
+                ct,
+                infra,
+                vmId,
+                okdId,
+                containerId,
+                productId,
+                environmentId,
+                from,
+                to,
+                metricCtx,
+                sizing,
+                effLoad,
+                effIssues,
+                rulesVer,
+                firedOrdered,
+                winners);
         repo.updateRunComputedFields(
                 runId,
                 a.collectTargetId(),
                 effLoad,
                 effIssues,
-                computeRulesVersionBestEffort(),
+                rulesVer,
                 productId,
                 environmentId);
         repo.markRunSuccess(runId);

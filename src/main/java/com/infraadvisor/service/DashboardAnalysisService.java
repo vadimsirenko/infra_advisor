@@ -1,32 +1,29 @@
 package com.infraadvisor.service;
 
 import com.infraadvisor.domain.InfraTypeCodes;
-import com.infraadvisor.dto.AnalyzeDtos.AnalyzeRequest;
 import com.infraadvisor.dto.AnalyzeDtos.DashboardAnalysisCard;
 import com.infraadvisor.dto.AnalyzeDtos.DashboardAnalysisRunRequest;
-import com.infraadvisor.dto.AnalyzeDtos.ServiceAnalysisResult;
-import com.infraadvisor.dto.AnalyzeDtos.ResourceSizingRow;
 import com.infraadvisor.dto.AnalyzeDtos.ServiceRecommendation;
+import com.infraadvisor.dto.ResourceSnapshotDtos.RankedFiredRule;
+import com.infraadvisor.dto.ResourceSnapshotDtos.ResourceSnapshotBundle;
 import com.infraadvisor.repository.OkdEntityRepository;
 import com.infraadvisor.repository.VirtualMachineEntityRepository;
-import com.infraadvisor.service.ResourceCardRecommendationPolicy;
 import com.infraadvisor.service.analysis.AnalysisWindowDefaults;
 import com.infraadvisor.service.snapshot.AnalysisSnapshotRepository;
-import com.infraadvisor.service.snapshot.AnalysisSnapshotRepository.LatestResourceRunRow;
+import com.infraadvisor.service.snapshot.ResourceAnalysisSnapshotRepository;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Сводка дашборда: контейнеры — анализ за окно по умолчанию; VM/OKD — последние успешные снапшоты
- * (при отсутствии — постановка в очередь на то же окно).
+ * Сводка дашборда: VM/OKD/контейнеры — только из таблицы единого снэпшота по collect_target;
+ * при отсутствии снэпшота — постановка в очередь на окно по умолчанию.
  */
 @Service
 @RequiredArgsConstructor
@@ -34,8 +31,10 @@ public class DashboardAnalysisService {
 
     private final AnalysisService analysisService;
     private final AnalysisSnapshotRepository snapshotRepository;
+    private final ResourceAnalysisSnapshotRepository resourceSnapshotRepository;
     private final VirtualMachineEntityRepository virtualMachineEntityRepository;
     private final OkdEntityRepository okdEntityRepository;
+    private final OkdVmMetricCollectService okdVmMetricCollectService;
 
     @Transactional
     public List<DashboardAnalysisCard> run(DashboardAnalysisRunRequest req) {
@@ -51,36 +50,43 @@ public class DashboardAnalysisService {
         List<String> serviceInfras = List.of(InfraTypeCodes.OKD_CONTAINER, InfraTypeCodes.DOCKER, InfraTypeCodes.KEYCLOAK);
         List<String> selectedService = serviceInfras.stream().filter(effective::contains).toList();
         if (!selectedService.isEmpty()) {
-            String cat =
-                    selectedService.size() == 1
-                            ? selectedService.get(0)
-                            : null;
-            if (InfraTypeCodes.OKD.equals(cat)) {
-                cat = InfraTypeCodes.OKD_CONTAINER;
-            }
-            String fromTs =
-                    AnalysisWindowDefaults.analyzeFromInclusiveUtc().toString();
-            String toTs = AnalysisWindowDefaults.analyzeToInclusiveUtc().toString();
-            AnalyzeRequest areq =
-                    new AnalyzeRequest(fromTs, toTs, null, pid, eid, cat, null, null, null);
-            List<ServiceAnalysisResult> svcResults = analysisService.analyze(areq);
-            for (ServiceAnalysisResult s : svcResults) {
+            List<String> lowered =
+                    selectedService.stream().map(s -> s.toLowerCase(java.util.Locale.ROOT)).toList();
+            List<ResourceSnapshotBundle> bundles =
+                    resourceSnapshotRepository.loadLatestContainerBundlesForDashboard(pid, eid, lowered);
+            for (ResourceSnapshotBundle b : bundles) {
+                List<ServiceRecommendation> recs =
+                        b.firedRules().stream().map(RankedFiredRule::recommendation).toList();
+                var row = b.sizingRow();
+                String code =
+                        row != null && row.resourceName() != null && !row.resourceName().isBlank()
+                                ? row.resourceName()
+                                : (row != null && row.productCode() != null ? row.productCode() : "svc");
+                String name =
+                        row != null && row.resourceName() != null && !row.resourceName().isBlank()
+                                ? row.resourceName()
+                                : "";
+                Integer sid = row != null ? row.resourceCardId() : null;
+                if (sid == null) {
+                    continue;
+                }
                 out.add(
                         new DashboardAnalysisCard(
                                 "container",
-                                "svc:" + s.serviceId(),
-                                s.infraType(),
-                                s.productId(),
-                                s.environmentId(),
-                                s.serviceCode(),
-                                s.serviceName() != null ? s.serviceName() : "",
-                                s.serviceId(),
+                                "svc:" + sid,
+                                b.infraType(),
+                                b.productId(),
+                                b.environmentId(),
+                                code,
+                                name,
+                                sid,
                                 null,
                                 null,
-                                s.loadScore(),
-                                s.hasIssues(),
-                                s.recommendations()));
+                                b.loadScore(),
+                                b.hasIssues(),
+                                recs));
             }
+            analysisService.enqueueMissingContainerSnapshotsForProductEnv(pid, eid, effective);
         }
 
         OffsetDateTime defFrom = AnalysisWindowDefaults.snapshotFromInclusiveUtc();
@@ -89,9 +95,12 @@ public class DashboardAnalysisService {
         if (effective.contains(InfraTypeCodes.VM)) {
             List<VirtualMachineEntityRepository.VmListRow> vms =
                     virtualMachineEntityRepository.listForFilters(pid, eid);
-            List<Integer> vmIds = vms.stream().map(VirtualMachineEntityRepository.VmListRow::getId).toList();
             for (VirtualMachineEntityRepository.VmListRow v : vms) {
                 if (snapshotRepository.findLatestReadyRunId(InfraTypeCodes.VM, v.getId(), null) == null) {
+                    Integer ctId = okdVmMetricCollectService.resolveOrInsertVmCollectTarget(v.getId());
+                    if (ctId == null) {
+                        continue;
+                    }
                     snapshotRepository.enqueueRunIfAbsent(
                             InfraTypeCodes.VM,
                             v.getId(),
@@ -100,52 +109,47 @@ public class DashboardAnalysisService {
                             defTo,
                             v.getProductId(),
                             v.getEnvironmentId(),
-                            null,
+                            ctId,
                             "");
                 }
             }
-            if (!vmIds.isEmpty()) {
-                List<LatestResourceRunRow> runs = snapshotRepository.findLatestSuccessRunsForVmIds(vmIds);
-                List<Long> runIds = runs.stream().map(LatestResourceRunRow::runId).toList();
-                Map<Long, List<ServiceRecommendation>> recsByRun =
-                        snapshotRepository.loadRecommendationsForRuns(runIds);
-                Map<Long, ResourceSizingRow> sizingByRun = snapshotRepository.loadSizingRowsForRuns(runIds);
-                Map<Integer, VirtualMachineEntityRepository.VmListRow> vmById =
-                        vms.stream().collect(Collectors.toMap(VirtualMachineEntityRepository.VmListRow::getId, v -> v, (a, b) -> a));
-                for (LatestResourceRunRow r : runs) {
-                    VirtualMachineEntityRepository.VmListRow vm = vmById.get(r.virtualMachineId());
-                    String title = vm != null ? vmTitle(vm) : "VM";
-                    ResourceSizingRow sz = sizingByRun.get(r.runId());
-                    List<ServiceRecommendation> raw = recsByRun.getOrDefault(r.runId(), List.of());
-                    List<ServiceRecommendation> recs =
-                            ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw);
-                    double rawLs = r.loadScore() != null ? r.loadScore() : 0.0;
-                    double ls = ResourceCardRecommendationPolicy.effectiveLoadScore(sz, raw, rawLs);
-                    boolean hi = ResourceCardRecommendationPolicy.effectiveHasIssues(sz, raw);
-                    out.add(
-                            new DashboardAnalysisCard(
-                                    "resource",
-                                    "vm:" + r.virtualMachineId(),
-                                    InfraTypeCodes.VM,
-                                    r.productId(),
-                                    r.environmentId(),
-                                    title,
-                                    "",
-                                    null,
-                                    InfraTypeCodes.VM,
-                                    r.virtualMachineId(),
-                                    ls,
-                                    hi,
-                                    recs));
+            List<Integer> vmIds = vms.stream().map(VirtualMachineEntityRepository.VmListRow::getId).toList();
+            Map<Integer, ResourceSnapshotBundle> vmBundles =
+                    resourceSnapshotRepository.loadLatestBundlesByVirtualMachineIds(vmIds);
+            for (VirtualMachineEntityRepository.VmListRow v : vms) {
+                ResourceSnapshotBundle b = vmBundles.get(v.getId());
+                if (b == null) {
+                    continue;
                 }
+                List<ServiceRecommendation> recs =
+                        b.firedRules().stream().map(RankedFiredRule::recommendation).toList();
+                String title = vmTitle(v);
+                out.add(
+                        new DashboardAnalysisCard(
+                                "resource",
+                                "vm:" + v.getId(),
+                                InfraTypeCodes.VM,
+                                b.productId(),
+                                b.environmentId(),
+                                title,
+                                "",
+                                null,
+                                InfraTypeCodes.VM,
+                                v.getId(),
+                                b.loadScore(),
+                                b.hasIssues(),
+                                recs));
             }
         }
 
         if (effective.contains(InfraTypeCodes.OKD)) {
             List<OkdEntityRepository.OkdListRow> okds = okdEntityRepository.listForFilters(pid, eid);
-            List<Integer> okdIds = okds.stream().map(OkdEntityRepository.OkdListRow::getId).toList();
             for (OkdEntityRepository.OkdListRow o : okds) {
                 if (snapshotRepository.findLatestReadyRunId(InfraTypeCodes.OKD, null, o.getId()) == null) {
+                    Integer ctId = okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(o.getId());
+                    if (ctId == null) {
+                        continue;
+                    }
                     snapshotRepository.enqueueRunIfAbsent(
                             InfraTypeCodes.OKD,
                             null,
@@ -154,44 +158,36 @@ public class DashboardAnalysisService {
                             defTo,
                             o.getProductId(),
                             o.getEnvironmentId(),
-                            null,
+                            ctId,
                             "");
                 }
             }
-            if (!okdIds.isEmpty()) {
-                List<LatestResourceRunRow> runs = snapshotRepository.findLatestSuccessRunsForOkdIds(okdIds);
-                List<Long> runIds = runs.stream().map(LatestResourceRunRow::runId).toList();
-                Map<Long, List<ServiceRecommendation>> recsByRun =
-                        snapshotRepository.loadRecommendationsForRuns(runIds);
-                Map<Long, ResourceSizingRow> sizingByRun = snapshotRepository.loadSizingRowsForRuns(runIds);
-                Map<Integer, OkdEntityRepository.OkdListRow> okdById =
-                        okds.stream().collect(Collectors.toMap(OkdEntityRepository.OkdListRow::getId, o -> o, (a, b) -> a));
-                for (LatestResourceRunRow r : runs) {
-                    OkdEntityRepository.OkdListRow okd = okdById.get(r.okdId());
-                    String title = okd != null ? okdTitle(okd) : "OKD";
-                    ResourceSizingRow sz = sizingByRun.get(r.runId());
-                    List<ServiceRecommendation> raw = recsByRun.getOrDefault(r.runId(), List.of());
-                    List<ServiceRecommendation> recs =
-                            ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw);
-                    double rawLs = r.loadScore() != null ? r.loadScore() : 0.0;
-                    double ls = ResourceCardRecommendationPolicy.effectiveLoadScore(sz, raw, rawLs);
-                    boolean hi = ResourceCardRecommendationPolicy.effectiveHasIssues(sz, raw);
-                    out.add(
-                            new DashboardAnalysisCard(
-                                    "resource",
-                                    "okd:" + r.okdId(),
-                                    InfraTypeCodes.OKD,
-                                    r.productId(),
-                                    r.environmentId(),
-                                    title,
-                                    "",
-                                    null,
-                                    InfraTypeCodes.OKD,
-                                    r.okdId(),
-                                    ls,
-                                    hi,
-                                    recs));
+            List<Integer> okdIdList = okds.stream().map(OkdEntityRepository.OkdListRow::getId).toList();
+            Map<Integer, ResourceSnapshotBundle> okdBundles =
+                    resourceSnapshotRepository.loadLatestBundlesByOkdIds(okdIdList);
+            for (OkdEntityRepository.OkdListRow o : okds) {
+                ResourceSnapshotBundle b = okdBundles.get(o.getId());
+                if (b == null) {
+                    continue;
                 }
+                List<ServiceRecommendation> recs =
+                        b.firedRules().stream().map(RankedFiredRule::recommendation).toList();
+                String title = okdTitle(o);
+                out.add(
+                        new DashboardAnalysisCard(
+                                "resource",
+                                "okd:" + o.getId(),
+                                InfraTypeCodes.OKD,
+                                b.productId(),
+                                b.environmentId(),
+                                title,
+                                "",
+                                null,
+                                InfraTypeCodes.OKD,
+                                o.getId(),
+                                b.loadScore(),
+                                b.hasIssues(),
+                                recs));
             }
         }
 

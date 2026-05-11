@@ -34,42 +34,44 @@ public class RecommendationRulesIT extends PostgresIntegrationTestBase {
     }
 
     @Test
-    @DisplayName("R-SVC-CPU-UP-01: срабатывание по утилизации ИЛИ throttling (после подстановки окон, как в AnalysisService)")
-    void svcCpuUpOrThrottle() {
-        String f =
-                "(CPU_LIMITS > 0 and CPU_USAGE__MAX__W30 / CPU_LIMITS__MAX__W30 > T_cpu_high) or (CPU_THROTTLE__MAX__W30 > T_throttle_rate)";
+    @DisplayName("R-SVC-CPU-UP-01 / R-SVC-CPU-UP-02: раздельные формулы (утилизация vs throttling)")
+    void svcCpuUpSplitUtilizationAndThrottle() {
+        String fUtil = "CPU_LIMITS > 0 and CPU_USAGE__MAX__W30 / CPU_LIMITS__MAX__W30 > T_cpu_high";
+        String fThr = "CPU_LIMITS > 0 and CPU_THROTTLE__MAX__W30 > T_throttle_rate";
         assertThat(
                         FormulaEvaluator.evaluate(
-                                        f,
+                                        fUtil,
                                         Map.of(
                                                 "CPU_LIMITS", 1.0,
-                                                "CPU_USAGE__MAX__W30", 0.5,
+                                                "CPU_USAGE__MAX__W30", 0.86,
                                                 "CPU_LIMITS__MAX__W30", 1.0,
-                                                "T_cpu_high", 0.85,
+                                                "T_cpu_high", 0.85))
+                                .fired())
+                .isTrue();
+        assertThat(
+                        FormulaEvaluator.evaluate(
+                                        fThr,
+                                        Map.of(
+                                                "CPU_LIMITS", 1.0,
                                                 "CPU_THROTTLE__MAX__W30", 0.06,
                                                 "T_throttle_rate", 0.05))
                                 .fired())
                 .isTrue();
         assertThat(
                         FormulaEvaluator.evaluate(
-                                        f,
-                                        Map.of(
-                                                "CPU_LIMITS", 1.0,
-                                                "CPU_USAGE__MAX__W30", 0.86,
-                                                "CPU_LIMITS__MAX__W30", 1.0,
-                                                "T_cpu_high", 0.85,
-                                                "CPU_THROTTLE__MAX__W30", 0.0,
-                                                "T_throttle_rate", 0.05))
-                                .fired())
-                .isTrue();
-        assertThat(
-                        FormulaEvaluator.evaluate(
-                                        f,
+                                        fUtil,
                                         Map.of(
                                                 "CPU_LIMITS", 1.0,
                                                 "CPU_USAGE__MAX__W30", 0.5,
                                                 "CPU_LIMITS__MAX__W30", 1.0,
-                                                "T_cpu_high", 0.85,
+                                                "T_cpu_high", 0.85))
+                                .fired())
+                .isFalse();
+        assertThat(
+                        FormulaEvaluator.evaluate(
+                                        fThr,
+                                        Map.of(
+                                                "CPU_LIMITS", 1.0,
                                                 "CPU_THROTTLE__MAX__W30", 0.04,
                                                 "T_throttle_rate", 0.05))
                                 .fired())

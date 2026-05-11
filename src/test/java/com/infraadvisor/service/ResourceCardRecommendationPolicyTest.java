@@ -141,12 +141,12 @@ class ResourceCardRecommendationPolicyTest {
     }
 
     /**
-     * Регрессия VM nl-st-sop-ap1 (id=96): R-VM-RAM-UP-01 даёт add_ram, а сайзинг — отрицательная Δ RAM;
-     * такую строку убираем с карточки, остаётся согласованный даунсайз диска.
+     * Кейс «swap + диск вниз»: R-VM-RAM-UP-02 даёт add_ram и положительную Δ RAM; обе рекомендации остаются в
+     * эффективном списке карточки.
      */
     @Test
-    @DisplayName("VM: add_ram при отрицательной Δ RAM отфильтровывается; plan_disk_shrink при −Δ диска остаётся")
-    void vm_ramUpContradictsNegativeRamDelta_diskDownAligned() {
+    @DisplayName("VM: R-VM-RAM-UP-02 (swap) + диск вниз — обе рекомендации в списке карточки")
+    void vm_ramSwapUp02_withDiskDown_effectiveKeepsBoth() {
         ResourceSizingRow sz =
                 new ResourceSizingRow(
                         "ksdp",
@@ -158,8 +158,8 @@ class ResourceCardRecommendationPolicyTest {
                         8.0,
                         0.0,
                         63.0,
-                        41.0,
-                        -22.0,
+                        67.0,
+                        4.0,
                         3.0,
                         1.0,
                         -2.0,
@@ -169,25 +169,64 @@ class ResourceCardRecommendationPolicyTest {
                         8.0,
                         0.0,
                         62.860496520996094,
-                        39.955078125,
-                        -22.905418395996094,
+                        66.5,
+                        3.639503479003906,
                         2.990234375,
                         0.1181640625,
                         -2.8720703125);
         List<ServiceRecommendation> raw =
                 List.of(
-                        rec(11, "R-VM-RAM-UP-01", "add_ram"),
+                        rec(11, "R-VM-RAM-UP-02", "add_ram"),
                         rec(14, "R-VM-DISK-DOWN-01", "plan_disk_shrink"));
         assertThat(ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw))
                 .extracting(ServiceRecommendation::methodologyCode)
-                .containsExactly("R-VM-DISK-DOWN-01");
+                .containsExactlyInAnyOrder("R-VM-RAM-UP-02", "R-VM-DISK-DOWN-01");
     }
 
     @Test
-    @DisplayName("reduce_ram при положительной Δ RAM отфильтровывается")
+    @DisplayName("reduce_ram при положительной Δ RAM: основной фильтр убирает правило, fallback возвращает победителя")
     void reduceRamContradictsPositiveDelta() {
         ResourceSizingRow sz = row(0.0, 5.0, 0.0);
         List<ServiceRecommendation> raw = List.of(rec(1, "R-VM-RAM-DOWN-01", "reduce_ram"));
-        assertThat(ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw)).isEmpty();
+        assertThat(ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw))
+                .extracting(ServiceRecommendation::methodologyCode)
+                .containsExactly("R-VM-RAM-DOWN-01");
+    }
+
+    @Test
+    @DisplayName("appendBareAxisWinners=false: при согласованной Δ RAM правило UP-02 остаётся в списке")
+    void vm_ramSwapUp02_alignModeKeepsRamWhenDeltaPositive() {
+        ResourceSizingRow sz =
+                new ResourceSizingRow(
+                        "ksdp",
+                        "P",
+                        2,
+                        "VM",
+                        "nl-st-sop-ap1",
+                        8.0,
+                        8.0,
+                        0.0,
+                        63.0,
+                        67.0,
+                        4.0,
+                        3.0,
+                        1.0,
+                        -2.0,
+                        "vm",
+                        96,
+                        8.0,
+                        8.0,
+                        0.0,
+                        62.860496520996094,
+                        66.5,
+                        3.639503479003906,
+                        2.990234375,
+                        0.1181640625,
+                        -2.8720703125);
+        List<ServiceRecommendation> raw =
+                List.of(rec(11, "R-VM-RAM-UP-02", "add_ram"), rec(14, "R-VM-DISK-DOWN-01", "plan_disk_shrink"));
+        assertThat(ResourceCardRecommendationPolicy.effectiveRecommendations(sz, raw, false))
+                .extracting(ServiceRecommendation::methodologyCode)
+                .containsExactlyInAnyOrder("R-VM-RAM-UP-02", "R-VM-DISK-DOWN-01");
     }
 }

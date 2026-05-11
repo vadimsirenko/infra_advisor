@@ -1063,9 +1063,15 @@ function pageResourceDetail() {
     products: [], envs: [],
     charts: [],
     recommendations: [],
+    /** Порядок сработавших правил из снэпшота БД (левая колонка); пусто — смотрим recommendations. */
+    triggeredRules: [],
+    /** Победители по осям из снэпшота БД (пояснение справа). */
+    winnerRules: [],
+    /** Агрегаты метрик, сохранённые в снэпшоте (справка). */
+    metricContext: {},
     /** Строка As-Is / To-Be / Delta из страницы «Управление ресурсами» (чтобы цифры совпадали 1-в-1). */
     sizingRow: null,
-    /** Статус снапшота (READY/QUEUED) для VM/OKD, чтобы UI мог показать «данные готовятся». */
+    /** Статус снапшота (READY/QUEUED) для VM/OKD и контейнера с единым снэпшотом. */
     snapshotStatus: null,
     /** Период последнего загруженного снапшота (для сравнения с выбранными датами). */
     snapshotAnchorFrom: null,
@@ -1100,9 +1106,22 @@ function pageResourceDetail() {
     /** Период на карточке отличается от периода снапшота — показан пересчёт без записи в БД. */
     get livePreviewMode() {
       const t = Alpine.store('nav').resourceType;
-      if (t !== 'vm' && t !== 'okd') return false;
-      if (!this.snapshotAnchorFrom || !this.snapshotAnchorTo) return false;
-      return this.fromDate !== this.snapshotAnchorFrom || this.toDate !== this.snapshotAnchorTo;
+      if (t === 'vm' || t === 'okd') {
+        if (!this.snapshotAnchorFrom || !this.snapshotAnchorTo) return false;
+        return this.fromDate !== this.snapshotAnchorFrom || this.toDate !== this.snapshotAnchorTo;
+      }
+      if (t === 'container' && this._useResourceDetailSnapshot()) {
+        if (!this.snapshotAnchorFrom || !this.snapshotAnchorTo) return false;
+        return this.fromDate !== this.snapshotAnchorFrom || this.toDate !== this.snapshotAnchorTo;
+      }
+      return false;
+    },
+
+    /** Карточка контейнера с тем же API снэпшота, что VM/OKD (okd_container / docker / keycloak). */
+    _useResourceDetailSnapshot() {
+      if (Alpine.store('nav').resourceType !== 'container' || !this.service) return false;
+      const i = String(this.service.infra_type || '').toLowerCase();
+      return i === 'okd_container' || i === 'docker' || i === 'keycloak';
     },
 
     async load() {
@@ -1122,6 +1141,9 @@ function pageResourceDetail() {
         // Сброс панели рекомендаций: иначе при смене ресурса на мгновение видны чужие sizing/recs.
         this.sizingRow = null;
         this.recommendations = [];
+        this.triggeredRules = [];
+        this.winnerRules = [];
+        this.metricContext = {};
         this.hasIssues = false;
         this.loadScore = 0;
 
@@ -1195,13 +1217,24 @@ function pageResourceDetail() {
           this.service = null;
         }
 
-        // Для VM/OKD сначала снапшот (чтобы выставить период), затем метрики за этот период.
+        // VM/OKD и контейнер с единым снэпшотом: сначала снапшот (период + рекомендации), затем метрики.
         if (type === 'vm' || type === 'okd') {
           await this._loadSnapshot();
           await this._loadMetrics();
+        } else if (type === 'container' && this._useResourceDetailSnapshot()) {
+          await this._loadSnapshot();
+          await this._loadMetrics();
+          const st = String(this.snapshotStatus || '');
+          const hasSnapData =
+            st === 'READY' &&
+            ((this.recommendations && this.recommendations.length) || this.sizingRow);
+          if (!hasSnapData && st !== 'QUEUED') {
+            await this._loadRecommendations();
+          }
+          if (type === 'container' && !this.sizingRow) {
+            await this._loadSizingRow();
+          }
         } else {
-          // Контейнер: сначала анализ (в ответе уже sizing_row = тот же движок, что слева),
-          // таблицу «Управление ресурсами» дергаем только если бэкенд старый и поля нет.
           await this._loadMetrics();
           await this._loadRecommendations();
           if (type === 'container' && !this.sizingRow) {
@@ -1239,6 +1272,33 @@ function pageResourceDetail() {
           } else {
             await this._loadLiveResourcePreview();
             await this._loadMetrics();
+          }
+        } else if (type === 'container' && this._useResourceDetailSnapshot()) {
+          const anchorMatch =
+            this.snapshotAnchorFrom &&
+            this.snapshotAnchorTo &&
+            this.fromDate === this.snapshotAnchorFrom &&
+            this.toDate === this.snapshotAnchorTo;
+          const infra = String(this.service?.infra_type || '').toLowerCase();
+          if (anchorMatch) {
+            await this._loadSnapshot();
+            await this._loadMetrics();
+            const st = String(this.snapshotStatus || '');
+            const hasSnapData =
+              st === 'READY' &&
+              ((this.recommendations && this.recommendations.length) || this.sizingRow);
+            if (!hasSnapData && st !== 'QUEUED') {
+              await this._loadRecommendations();
+            }
+          } else if (infra === 'okd_container') {
+            await this._loadLiveContainerPreview();
+            await this._loadMetrics();
+          } else {
+            await this._loadMetrics();
+            await this._loadRecommendations();
+          }
+          if (type === 'container' && !this.sizingRow) {
+            await this._loadSizingRow();
           }
         } else {
           await this._loadMetrics();
@@ -1326,12 +1386,21 @@ function pageResourceDetail() {
       const type = Alpine.store('nav').resourceType;
       const rid = Alpine.store('nav').resourceId;
       this.snapshotStatus = null;
+      this.triggeredRules = [];
+      this.winnerRules = [];
+      this.metricContext = {};
       if (!type || rid == null) return;
-      if (type !== 'vm' && type !== 'okd') return;
+      if (type !== 'vm' && type !== 'okd' && !(type === 'container' && this._useResourceDetailSnapshot())) return;
       try {
-        const q = { infra_type: type };
+        const q = { infra_type: type === 'container' ? String(this.service?.infra_type || '').toLowerCase() : type };
         if (type === 'vm') q.virtual_machine_id = Number(rid);
         if (type === 'okd') q.okd_id = Number(rid);
+        if (type === 'container') {
+          q.service_id = Number(rid);
+          q.product_id = this.service.product_id;
+          q.environment_id = this.service.environment_id;
+          if (this._collectTargetId) q.collect_target_id = this._collectTargetId;
+        }
         if (this.fromDate && this.toDate) {
           q.from_ts = this.fromDate + 'T00:00:00';
           q.to_ts = this.toDate + 'T23:59:59';
@@ -1339,6 +1408,12 @@ function pageResourceDetail() {
         const qs = Object.entries(q).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&');
         const r = await get('/resource-detail/snapshot?' + qs);
         this.snapshotStatus = r?.status || null;
+        const tr = r?.triggered_rules != null ? r.triggered_rules : r?.triggeredRules;
+        const wr = r?.winner_rules != null ? r.winner_rules : r?.winnerRules;
+        const mc = r?.metric_context != null ? r.metric_context : r?.metricContext;
+        if (Array.isArray(tr)) this.triggeredRules = tr;
+        if (Array.isArray(wr)) this.winnerRules = wr;
+        if (mc && typeof mc === 'object') this.metricContext = mc;
         if (r?.analysis_from_ts && r?.analysis_to_ts) {
           this.snapshotAnchorFrom = String(r.analysis_from_ts).slice(0, 10);
           this.snapshotAnchorTo = String(r.analysis_to_ts).slice(0, 10);
@@ -1349,10 +1424,13 @@ function pageResourceDetail() {
           }
         }
         if (String(r?.status || '') === 'READY') {
-          this.recommendations = r?.recommendations || [];
-          this.hasIssues       = !!r?.has_issues;
-          this.loadScore       = +Number(r?.load_score || 0);
-          this.sizingRow       = r?.sizing_row || null;
+          const recsFlat = Array.isArray(tr) && tr.length
+            ? tr.map(x => x.recommendation != null ? x.recommendation : x)
+            : (r?.recommendations || []);
+          this.recommendations = recsFlat;
+          this.hasIssues       = !!(r?.has_issues != null ? r.has_issues : r?.hasIssues);
+          this.loadScore       = +Number(r?.load_score != null ? r.load_score : r?.loadScore || 0);
+          this.sizingRow       = r?.sizing_row != null ? r.sizing_row : (r?.sizingRow || null);
         } else {
           this.recommendations = [];
           this.hasIssues       = false;
@@ -1371,6 +1449,39 @@ function pageResourceDetail() {
         console.error('snapshot error', e);
         this.snapshotStatus = null;
         this.sizingRow = null;
+      }
+    },
+
+    /** Предпросмотр контейнера OKD за другой период — без записи в таблицу снэпшотов. */
+    async _loadLiveContainerPreview() {
+      const rid = Alpine.store('nav').resourceId;
+      if (!this.service?.product_id || !this.service?.environment_id || rid == null) return;
+      if (!this.fromDate || !this.toDate) {
+        appToast('Укажите период «с» и «по».', { variant: 'warn' });
+        return;
+      }
+      try {
+        const body = {
+          from_ts: this.fromDate + 'T00:00:00',
+          to_ts: this.toDate + 'T23:59:59',
+          infra_type: 'okd_container',
+          service_id: Number(rid),
+          product_id: this.service.product_id,
+          environment_id: this.service.environment_id,
+        };
+        if (this._collectTargetId) body.collect_target_id = this._collectTargetId;
+        const r = await post('/analyze-resource-preview', body);
+        this.snapshotStatus = 'READY';
+        this.triggeredRules = [];
+        this.winnerRules = [];
+        this.metricContext = {};
+        this.recommendations = r?.recommendations || [];
+        this.hasIssues = !!(r?.has_issues != null ? r.has_issues : r?.hasIssues);
+        this.loadScore = +Number(r?.load_score != null ? r.load_score : r?.loadScore || 0);
+        this.sizingRow = r?.sizing_row != null ? r.sizing_row : (r?.sizingRow || null);
+      } catch (e) {
+        console.error('analyze-resource-preview (container) error', e);
+        appToast('Ошибка пересчёта: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
       }
     },
 
@@ -1414,18 +1525,18 @@ function pageResourceDetail() {
       // Должно совпадать с бэкендом: ResourceSizingCalculator.dimension(...)
       if (!c) return null;
       if ([
-        'R-SVC-CPU-UP-01', 'R-SVC-CPU-DOWN-01',
-        'R-VM-CPU-UP-01', 'R-VM-CPU-DOWN-01',
+        'R-SVC-CPU-UP-01', 'R-SVC-CPU-UP-02', 'R-SVC-CPU-DOWN-01',
+        'R-VM-CPU-UP-01', 'R-VM-CPU-UP-02', 'R-VM-CPU-DOWN-01',
         'R-NS-CPU-UP-01', 'R-NS-CPU-DOWN-01',
       ].includes(c)) return 'cpu';
       if ([
         'R-SVC-RAM-UP-01', 'R-SVC-RAM-UP-02', 'R-SVC-RAM-DOWN-01',
-        'R-VM-RAM-UP-01', 'R-VM-RAM-DOWN-01',
+        'R-VM-RAM-UP-01', 'R-VM-RAM-UP-02', 'R-VM-RAM-DOWN-01',
         'R-NS-RAM-UP-01', 'R-NS-RAM-DOWN-01',
       ].includes(c)) return 'ram';
       if ([
         'R-SVC-EPH-UP-01', 'R-SVC-EPH-DOWN-01',
-        'R-VM-DISK-UP-01', 'R-VM-DISK-DOWN-01',
+        'R-VM-DISK-UP-01', 'R-VM-DISK-UP-02', 'R-VM-DISK-DOWN-01',
         'R-NS-STOR-UP-01', 'R-NS-STOR-DOWN-01',
       ].includes(c)) return 'disk';
       return null;
@@ -1450,6 +1561,14 @@ function pageResourceDetail() {
     winnerRecByDim(dim) {
       const want = String(dim || '').trim().toLowerCase();
       if (!want) return null;
+      const wlist = this.winnerRules || [];
+      if (wlist.length) {
+        const hit = wlist.find(w => String(w.axis || '').trim().toLowerCase() === want);
+        if (hit) {
+          const rec = hit.recommendation != null ? hit.recommendation : hit;
+          if (rec) return rec;
+        }
+      }
       const recs = (this.recommendations || [])
         .filter(r => this._recDimByMethodology(r.methodology_code) === want)
         // Заблокированный даунсайз не влияет на To-Be/Δ; не подмешиваем его в пояснение справа.
@@ -1511,6 +1630,40 @@ function pageResourceDetail() {
     hasNonZeroDelta(d) {
       const n = Number(d);
       return Number.isFinite(n) && Math.abs(n) >= 1e-9;
+    },
+
+    /**
+     * Слева в списке есть правило по этой оси (CPU/RAM/disk). Нужно, чтобы справа не пропадала строка Δ,
+     * если бэкенд обнулил дельту политикой выравнивания, а сработавшее правило всё ещё показывается.
+     */
+    hasRecForSizingDim(dim) {
+      const want = String(dim || '').trim().toLowerCase();
+      if (!want) return false;
+      return (this.recommendations || []).some(
+        r => this._recDimByMethodology(r.methodology_code) === want,
+      );
+    },
+
+    /** Строка «Предложение (Δ)»: показываем, если дельта не ноль или по оси есть сработавшее правило. */
+    showSizingDeltaForDim(delta, dim) {
+      if (this.hasNonZeroDelta(delta)) return true;
+      return this.hasRecForSizingDim(String(dim || '').toLowerCase());
+    },
+
+    /**
+     * Блок «Как считали»: тот же критерий, плюс нужен «победитель» (из API или fallback по rule_id, как winnerRecByDim).
+     */
+    showSizingExplainForDim(dim) {
+      const want = String(dim || '').trim().toLowerCase();
+      if (!want || !this.sizingRow) return false;
+      const delta =
+        want === 'cpu'
+          ? this.sizingRow.cpu_delta
+          : want === 'ram'
+            ? this.sizingRow.ram_delta
+            : this.sizingRow.hdd_delta;
+      if (!this.winnerRecByDim(want)) return false;
+      return this.hasNonZeroDelta(delta) || this.hasRecForSizingDim(want);
     },
 
     diskLabel() {
@@ -1578,9 +1731,10 @@ function pageResourceDetail() {
       const T_DISK_TARGET = 'T_disk_target_ratio';
       const K_CPU_SAFE = 'K_cpu_safe_step';
       const K_RAM_SAFE = 'K_ram_safe_step';
+      const K_VM_RAM_SWAP_UP = 'K_vm_ram_swap_up_min_ratio';
 
       // ── VM CPU ───────────────────────────────────────────────────────
-      if (infra === 'vm' && (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-DOWN-01')) {
+      if (infra === 'vm' && (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-UP-02' || code === 'R-VM-CPU-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_CPU_CORES__MAX__W30');
         const t = 0.70; // fallback как в ResourceSizingCalculator
         // Для пояснения используем точное As-Is (если есть), иначе округлённое.
@@ -1589,24 +1743,26 @@ function pageResourceDetail() {
         const raw = this.ceilRatio(peak, t);
         const safeK = 0.75;
         const safe = (code === 'R-VM-CPU-DOWN-01') ? this.ceilMul(vcpu, safeK) : null;
+        const floorV = (code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-UP-02') && vcpu != null && Number.isFinite(Number(vcpu))
+          ? Math.ceil(Number(vcpu) - 1e-9)
+          : null;
         const sym =
-          code === 'R-VM-CPU-UP-01'
-            ? `To-Be = ceil(CPU_peak_30d / ${T_CPU_TARGET})`
-            : `To-Be = max( ceil(CPU_peak_30d / ${T_CPU_TARGET}), ceil(vCPU_current * ${K_CPU_SAFE}) )`;
+          code === 'R-VM-CPU-DOWN-01'
+            ? `To-Be = max( ceil(CPU_peak_30d / ${T_CPU_TARGET}), ceil(vCPU_current * ${K_CPU_SAFE}) )`
+            : `To-Be = max( ceil(CPU_peak_30d / ${T_CPU_TARGET}), vCPU_current )`;
 
         let sub = '';
-        if (code === 'R-VM-CPU-UP-01') {
-          sub = `ceil(${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)} / ${T_CPU_TARGET})`;
-        } else {
+        if (code === 'R-VM-CPU-DOWN-01') {
           sub = `max( ceil(${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(vcpu, 4)} * ${K_CPU_SAFE}) )`;
+        } else {
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_CPU_CORES__MAX__W30', peak)} / ${T_CPU_TARGET}), ${this.fmtMaybe(vcpu, 4)} )`;
         }
 
         let middle = '';
-        if (raw != null && (code === 'R-VM-CPU-UP-01' || safe != null)) {
-          middle =
-            code === 'R-VM-CPU-UP-01'
-              ? ` = ${raw}`
-              : ` = max(${raw}, ${safe})`;
+        if (code === 'R-VM-CPU-DOWN-01' && raw != null && safe != null) {
+          middle = ` = ${Math.max(raw, safe)}`;
+        } else if ((code === 'R-VM-CPU-UP-01' || code === 'R-VM-CPU-UP-02') && raw != null && floorV != null) {
+          middle = ` = ${Math.max(raw, floorV)}`;
         }
 
         const params = [
@@ -1620,7 +1776,7 @@ function pageResourceDetail() {
       }
 
       // ── VM RAM ───────────────────────────────────────────────────────
-      if (infra === 'vm' && (code === 'R-VM-RAM-UP-01' || code === 'R-VM-RAM-DOWN-01')) {
+      if (infra === 'vm' && (code === 'R-VM-RAM-UP-01' || code === 'R-VM-RAM-UP-02' || code === 'R-VM-RAM-DOWN-01')) {
         const peak = this.ctxVal(rec, 'VM_MEM_USED__MAX__W30');
         const t = 0.75;
         // в sizingRow RAM уже в GiB, а peak в контексте в MiB → для подстановки оставляем MiB как в расчёте
@@ -1634,33 +1790,52 @@ function pageResourceDetail() {
         const raw = this.ceilRatio(peak, t);
         const safeK = 0.85;
         const safe = (code === 'R-VM-RAM-DOWN-01') ? this.ceilMul(ramCurrentMiB, safeK) : null;
+        let kSwap = Number(this.ctxVal(rec, 'K_vm_ram_swap_up_min_ratio'));
+        if (!Number.isFinite(kSwap) || kSwap <= 0) kSwap = 1.05;
+        const floorSwap = (code === 'R-VM-RAM-UP-02') ? this.ceilMul(ramCurrentMiB, kSwap) : null;
+
         const sym =
           code === 'R-VM-RAM-UP-01'
-            ? `To-Be = ceil(MemUsed_peak_30d / ${T_MEM_TARGET})`
-            : `To-Be = max( ceil(MemUsed_peak_30d / ${T_MEM_TARGET}), ceil(RAM_current * ${K_RAM_SAFE}) )`;
+            ? `To-Be = max( ceil(MemUsed_peak_30d / ${T_MEM_TARGET}), RAM_current )`
+            : code === 'R-VM-RAM-UP-02'
+              ? `To-Be = max( ceil(MemUsed_peak_30d / ${T_MEM_TARGET}), ceil(RAM_current * ${K_VM_RAM_SWAP_UP}) )`
+              : `To-Be = max( ceil(MemUsed_peak_30d / ${T_MEM_TARGET}), ceil(RAM_current * ${K_RAM_SAFE}) )`;
 
-        const sub =
-          code === 'R-VM-RAM-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET})`
-            : `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)} * ${K_RAM_SAFE}) )`;
+        let sub = '';
+        if (code === 'R-VM-RAM-UP-01') {
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)} )`;
+        } else if (code === 'R-VM-RAM-UP-02') {
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)} * ${K_VM_RAM_SWAP_UP}) )`;
+        } else {
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)} * ${K_RAM_SAFE}) )`;
+        }
 
-        const middle =
-          raw != null && (code === 'R-VM-RAM-UP-01' || safe != null)
-            ? (code === 'R-VM-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
-            : '';
+        let middle = '';
+        if (code === 'R-VM-RAM-UP-01' && raw != null && ramCurrentMiB != null) {
+          middle = ` = ${Math.max(raw, Number(ramCurrentMiB))}`;
+        } else if (code === 'R-VM-RAM-UP-02' && raw != null && floorSwap != null) {
+          middle = ` = ${Math.max(raw, floorSwap)}`;
+        } else if (code === 'R-VM-RAM-DOWN-01' && raw != null && safe != null) {
+          middle = ` = ${Math.max(raw, safe)}`;
+        }
 
         const params = [
           `MemUsed_peak_30d=${this.formatFormulaCtxValue('VM_MEM_USED__MAX__W30', peak)}`,
           `RAM_current=${this.formatFormulaCtxValue('VM_MEM_TOTAL', ramCurrentMiB)}`,
           `${T_MEM_TARGET}=${t.toFixed(2)}`,
           `${K_RAM_SAFE}=${safeK.toFixed(2)}`,
+          `${K_VM_RAM_SWAP_UP}=${kSwap.toFixed(2)}`,
         ].join(', ');
 
         // Пояснение для RAM: все промежуточные значения в MiB + рядом перевод в GiB для удобства.
-        const toBeMiB =
-          code === 'R-VM-RAM-UP-01'
-            ? raw
-            : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
+        let toBeMiB = null;
+        if (code === 'R-VM-RAM-UP-01' && raw != null && ramCurrentMiB != null) {
+          toBeMiB = Math.max(raw, Number(ramCurrentMiB));
+        } else if (code === 'R-VM-RAM-UP-02' && raw != null && floorSwap != null) {
+          toBeMiB = Math.max(raw, floorSwap);
+        } else if (code === 'R-VM-RAM-DOWN-01') {
+          toBeMiB = raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe);
+        }
         const deltaMiB = (toBeMiB != null && ramCurrentMiB != null) ? (toBeMiB - Number(ramCurrentMiB)) : null;
         const mibLine =
           toBeMiB != null
@@ -1670,24 +1845,49 @@ function pageResourceDetail() {
       }
 
       // ── VM DISK ──────────────────────────────────────────────────────
-      if (infra === 'vm' && (code === 'R-VM-DISK-UP-01' || code === 'R-VM-DISK-DOWN-01')) {
+      if (infra === 'vm' && (code === 'R-VM-DISK-UP-01' || code === 'R-VM-DISK-UP-02' || code === 'R-VM-DISK-DOWN-01')) {
         const t = 0.70;
         const peakW30 = this.ctxVal(rec, 'VM_FS_USED__MAX__W30');
         const peakW90 = this.ctxVal(rec, 'VM_FS_USED__MAX__W90');
-        const numer = code === 'R-VM-DISK-DOWN-01' ? peakW90 : peakW30;
-        const raw = this.ceilRatio(numer, t);
-        const sym =
-          code === 'R-VM-DISK-UP-01'
-            ? `To-Be = ceil(max(FS_used_peak_30d, forecast_90d) / ${T_DISK_TARGET})`
-            : `To-Be = ceil(FS_used_peak_90d / ${T_DISK_TARGET})`;
+        const fc = this.ctxVal(rec, 'VM_FS_USED_LIN90_FORECAST');
+        const srDiskGb = this.sizingRow?.hdd_as_is_exact ?? this.sizingRow?.hdd_as_is;
+        const diskMiB =
+          srDiskGb != null && Number.isFinite(Number(srDiskGb))
+            ? Number(srDiskGb) * 1024.0
+            : (this.ctxVal(rec, 'VM_FS_SIZE') ?? this.ctxVal(rec, 'VM_FS_SIZE__MAX__W30'));
 
-        const key = code === 'R-VM-DISK-DOWN-01' ? 'VM_FS_USED__MAX__W90' : 'VM_FS_USED__MAX__W30';
-        const sub = `ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET})`;
-        const middle = raw != null ? ` = ${raw}` : '';
-        const params = [
-          `FS_used_peak=${this.formatFormulaCtxValue(key, numer)}`,
-          `${T_DISK_TARGET}=${t.toFixed(2)}`,
-        ].join(', ');
+        let numer;
+        let sym;
+        let sub;
+        let paramPeakLabel;
+        if (code === 'R-VM-DISK-DOWN-01') {
+          numer = peakW90;
+          sym = `To-Be = ceil(FS_used_peak_90d / ${T_DISK_TARGET})`;
+          sub = `ceil(${this.formatFormulaCtxValue('VM_FS_USED__MAX__W90', numer)} / ${T_DISK_TARGET})`;
+          paramPeakLabel = `FS_used_peak_90d=${this.formatFormulaCtxValue('VM_FS_USED__MAX__W90', numer)}`;
+        } else if (code === 'R-VM-DISK-UP-02') {
+          const f = fc != null ? Number(fc) : NaN;
+          const p = peakW30 != null ? Number(peakW30) : NaN;
+          numer = Number.isFinite(f) && Number.isFinite(p) ? Math.max(f, p) : (Number.isFinite(f) ? f : p);
+          sym = `To-Be = max( ceil(max(forecast_90d, FS_used_peak_30d) / ${T_DISK_TARGET}), FS_size_current )`;
+          sub = `max( ceil(max(${this.formatFormulaCtxValue('VM_FS_USED_LIN90_FORECAST', fc)}, ${this.formatFormulaCtxValue('VM_FS_USED__MAX__W30', peakW30)}) / ${T_DISK_TARGET}), ${this.formatFormulaCtxValue('VM_FS_SIZE', diskMiB)} )`;
+          paramPeakLabel = `FS_blend_max=${this.fmtMaybe(numer, 4)}`;
+        } else {
+          numer = peakW30;
+          sym = `To-Be = max( ceil(FS_used_peak_30d / ${T_DISK_TARGET}), FS_size_current )`;
+          sub = `max( ceil(${this.formatFormulaCtxValue('VM_FS_USED__MAX__W30', peakW30)} / ${T_DISK_TARGET}), ${this.formatFormulaCtxValue('VM_FS_SIZE', diskMiB)} )`;
+          paramPeakLabel = `FS_used_peak_30d=${this.formatFormulaCtxValue('VM_FS_USED__MAX__W30', numer)}`;
+        }
+
+        const raw = this.ceilRatio(numer, t);
+        let middle = '';
+        if (code === 'R-VM-DISK-DOWN-01' && raw != null) {
+          middle = ` = ${raw}`;
+        } else if ((code === 'R-VM-DISK-UP-01' || code === 'R-VM-DISK-UP-02') && raw != null && diskMiB != null) {
+          middle = ` = ${Math.max(raw, Math.ceil(Number(diskMiB) - 1e-9))}`;
+        }
+
+        const params = [paramPeakLabel, `${T_DISK_TARGET}=${t.toFixed(2)}`].join(', ');
 
         return { symbolic: sym, resultLine: `${sub}${middle} = To-Be ${toBeTxt}, Δ ${dTxt}`, paramsLine: params };
       }
@@ -1701,20 +1901,24 @@ function pageResourceDetail() {
         const safeK = 0.75;
         const safe = (code === 'R-NS-CPU-DOWN-01') ? this.ceilMul(hard, safeK) : null;
 
+        const floorH = hard != null && Number.isFinite(Number(hard)) ? Math.ceil(Number(hard) - 1e-9) : null;
         const sym =
           code === 'R-NS-CPU-UP-01'
-            ? `To-Be = ceil(CPU_used_peak_30d / ${T_CPU_TARGET})`
+            ? `To-Be = max( ceil(CPU_used_peak_30d / ${T_CPU_TARGET}), CPU_hard_current )`
             : `To-Be = max( ceil(CPU_used_peak_30d / ${T_CPU_TARGET}), ceil(CPU_hard_current * ${K_CPU_SAFE}) )`;
 
         const sub =
           code === 'R-NS-CPU-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)} / ${T_CPU_TARGET})`
+            ? `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)} / ${T_CPU_TARGET}), ${this.fmtMaybe(hard, 4)} )`
             : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)} / ${T_CPU_TARGET}), ceil(${this.fmtMaybe(hard, 4)} * ${K_CPU_SAFE}) )`;
 
-        const middle =
-          raw != null && (code === 'R-NS-CPU-UP-01' || safe != null)
-            ? (code === 'R-NS-CPU-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
-            : '';
+        let middleNsCpu = '';
+        if (code === 'R-NS-CPU-UP-01' && raw != null && floorH != null) {
+          middleNsCpu = ` = ${Math.max(raw, floorH)}`;
+        } else if (code === 'R-NS-CPU-DOWN-01' && raw != null && safe != null) {
+          middleNsCpu = ` = ${Math.max(raw, safe)}`;
+        }
+        const middle = middleNsCpu;
 
         const params = [
           `CPU_used_peak_30d=${this.formatFormulaCtxValue('NS_QUOTA_CPU_USED__MAX__W30', used)}`,
@@ -1740,20 +1944,24 @@ function pageResourceDetail() {
         const safeK = 0.85;
         const safe = (code === 'R-NS-RAM-DOWN-01') ? this.ceilMul(hardMiB, safeK) : null;
 
+        const floorHardRam = hardMiB != null && Number.isFinite(Number(hardMiB)) ? Math.ceil(Number(hardMiB) - 1e-9) : null;
         const sym =
           code === 'R-NS-RAM-UP-01'
-            ? `To-Be = ceil(MEM_used_peak_30d / ${T_MEM_TARGET})`
+            ? `To-Be = max( ceil(MEM_used_peak_30d / ${T_MEM_TARGET}), MEM_hard_current )`
             : `To-Be = max( ceil(MEM_used_peak_30d / ${T_MEM_TARGET}), ceil(MEM_hard_current * ${K_RAM_SAFE}) )`;
 
         const sub =
           code === 'R-NS-RAM-UP-01'
-            ? `ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET})`
+            ? `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET}), ${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD', hardMiB)} )`
             : `max( ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)} / ${T_MEM_TARGET}), ceil(${this.formatFormulaCtxValue('NS_QUOTA_MEM_HARD', hardMiB)} * ${K_RAM_SAFE}) )`;
 
-        const middle =
-          raw != null && (code === 'R-NS-RAM-UP-01' || safe != null)
-            ? (code === 'R-NS-RAM-UP-01' ? ` = ${raw}` : ` = max(${raw}, ${safe})`)
-            : '';
+        let middleNsRam = '';
+        if (code === 'R-NS-RAM-UP-01' && raw != null && floorHardRam != null) {
+          middleNsRam = ` = ${Math.max(raw, floorHardRam)}`;
+        } else if (code === 'R-NS-RAM-DOWN-01' && raw != null && safe != null) {
+          middleNsRam = ` = ${Math.max(raw, safe)}`;
+        }
+        const middle = middleNsRam;
 
         const params = [
           `MEM_used_peak_30d=${this.formatFormulaCtxValue('NS_QUOTA_MEM_USED__MAX__W30', used)}`,
@@ -1764,7 +1972,7 @@ function pageResourceDetail() {
 
         const toBeMiB =
           code === 'R-NS-RAM-UP-01'
-            ? raw
+            ? (raw != null && floorHardRam != null ? Math.max(raw, floorHardRam) : raw)
             : (raw != null && safe != null ? Math.max(raw, safe) : (raw != null ? raw : safe));
         const deltaMiB = (toBeMiB != null && hardMiB != null) ? (toBeMiB - Number(hardMiB)) : null;
         const mibLine =
@@ -1780,15 +1988,30 @@ function pageResourceDetail() {
         const used60 = this.ctxVal(rec, 'NS_QUOTA_STOR_USED__MAX__W60');
         const numer = code === 'R-NS-STOR-DOWN-01' ? used60 : used30;
         const raw = this.ceilRatio(numer, t);
+        const srStorGb = this.sizingRow?.hdd_as_is_exact ?? this.sizingRow?.hdd_as_is;
+        const hardStorMiB =
+          srStorGb != null && Number.isFinite(Number(srStorGb))
+            ? Number(srStorGb) * 1024.0
+            : (this.ctxVal(rec, 'NS_QUOTA_STOR_HARD') ?? this.ctxVal(rec, 'NS_QUOTA_STOR_HARD__MAX__W30'));
+        const floorStor = hardStorMiB != null && Number.isFinite(Number(hardStorMiB)) ? Math.ceil(Number(hardStorMiB) - 1e-9) : null;
 
         const sym =
           code === 'R-NS-STOR-UP-01'
-            ? `To-Be = ceil(Storage_used_peak_30d / ${T_DISK_TARGET})`
+            ? `To-Be = max( ceil(Storage_used_peak_30d / ${T_DISK_TARGET}), Storage_hard_current )`
             : `To-Be = ceil(Storage_used_peak_60d / ${T_DISK_TARGET})`;
 
         const key = code === 'R-NS-STOR-DOWN-01' ? 'NS_QUOTA_STOR_USED__MAX__W60' : 'NS_QUOTA_STOR_USED__MAX__W30';
-        const sub = `ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET})`;
-        const middle = raw != null ? ` = ${raw}` : '';
+        const sub =
+          code === 'R-NS-STOR-UP-01'
+            ? `max( ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET}), ${this.formatFormulaCtxValue('NS_QUOTA_STOR_HARD', hardStorMiB)} )`
+            : `ceil(${this.formatFormulaCtxValue(key, numer)} / ${T_DISK_TARGET})`;
+        let middleStor = '';
+        if (code === 'R-NS-STOR-UP-01' && raw != null && floorStor != null) {
+          middleStor = ` = ${Math.max(raw, floorStor)}`;
+        } else if (code === 'R-NS-STOR-DOWN-01' && raw != null) {
+          middleStor = ` = ${raw}`;
+        }
+        const middle = middleStor;
         const params = [
           `Storage_used_peak=${this.formatFormulaCtxValue(key, numer)}`,
           `${T_DISK_TARGET}=${t.toFixed(2)}`,
@@ -1798,7 +2021,7 @@ function pageResourceDetail() {
       }
 
       // ── OKD container (service container) CPU/RAM/Storage ─────────────
-      if (infra === 'okd_container' && (code === 'R-SVC-CPU-UP-01' || code === 'R-SVC-CPU-DOWN-01')) {
+      if (infra === 'okd_container' && (code === 'R-SVC-CPU-UP-01' || code === 'R-SVC-CPU-UP-02' || code === 'R-SVC-CPU-DOWN-01')) {
         const peak = this.ctxVal(rec, 'CPU_USAGE__MAX__W30');
         const t = 0.70;
         const cpuLimit = this.sizingRow?.cpu_as_is;
@@ -1807,18 +2030,18 @@ function pageResourceDetail() {
         const safe = (code === 'R-SVC-CPU-DOWN-01') ? this.mul(cpuLimit, safeK) : null;
 
         const sym =
-          code === 'R-SVC-CPU-UP-01'
-            ? `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current )`
-            : `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current * ${K_CPU_SAFE} )`;
+          code === 'R-SVC-CPU-DOWN-01'
+            ? `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current * ${K_CPU_SAFE} )`
+            : `To-Be = max( CPU_usage_peak_30d / ${T_CPU_TARGET}, CPU_limit_current )`;
 
         const sub =
-          code === 'R-SVC-CPU-UP-01'
-            ? `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)})`
-            : `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)} * ${K_CPU_SAFE})`;
+          code === 'R-SVC-CPU-DOWN-01'
+            ? `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)} * ${K_CPU_SAFE})`
+            : `max(${this.formatFormulaCtxValue('CPU_USAGE__MAX__W30', peak)} / ${T_CPU_TARGET}, ${this.fmtMaybe(cpuLimit, 4)})`;
 
         const middle =
-          raw != null && (code === 'R-SVC-CPU-UP-01' || safe != null)
-            ? (code === 'R-SVC-CPU-UP-01' ? ` = ${raw.toFixed(4)}` : ` = max(${raw.toFixed(4)}, ${(safe ?? 0).toFixed(4)})`)
+          raw != null && ((code === 'R-SVC-CPU-UP-01' || code === 'R-SVC-CPU-UP-02') || safe != null)
+            ? ((code === 'R-SVC-CPU-UP-01' || code === 'R-SVC-CPU-UP-02') ? ` = ${raw.toFixed(4)}` : ` = max(${raw.toFixed(4)}, ${(safe ?? 0).toFixed(4)})`)
             : '';
 
         const params = [

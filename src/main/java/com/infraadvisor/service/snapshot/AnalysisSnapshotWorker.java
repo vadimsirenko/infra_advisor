@@ -38,7 +38,23 @@ public class AnalysisSnapshotWorker {
         try {
             snapshotService.computeAndStoreRun(runId);
         } catch (Exception e) {
-            log.warn("analysis snapshot run {} failed: {}", runId, e.toString());
+            AnalysisSnapshotRepository.RunParams p = null;
+            try {
+                p = repo.loadRunParams(runId);
+            } catch (Exception ignored) {
+                // контекст для лога — по возможности
+            }
+            log.error(
+                    "Снапшот analysis_run id={} завершился с ошибкой: infra_type={} vm_id={} okd_id={} container_id={} collect_target_id={} from_ts={} to_ts={}",
+                    runId,
+                    p != null ? p.infraType() : null,
+                    p != null ? p.virtualMachineId() : null,
+                    p != null ? p.okdId() : null,
+                    p != null ? p.containerId() : null,
+                    p != null ? p.collectTargetId() : null,
+                    p != null && p.fromTs() != null ? p.fromTs().toString() : null,
+                    p != null && p.toTs() != null ? p.toTs().toString() : null,
+                    e);
             try {
                 repo.markRunFailed(runId, e.getMessage());
             } catch (Exception ignored) {

@@ -209,6 +209,37 @@ class ResourceSizingCalculatorTest {
     }
 
     @Test
+    @DisplayName("VM R-VM-RAM-UP-02: нижняя граница RAM_current * K_vm_ram_swap_up_min_ratio даёт прирост при низком peak/T")
+    void vmRamUp02_swapMinRatioRaisesToBeAboveAsIs() {
+        Map<String, Double> ctx = new HashMap<>();
+        ctx.put("VM_VCPU_COUNT", 1.0);
+        ctx.put("VM_MEM_TOTAL", 64_000.0);
+        ctx.put("VM_FS_SIZE", 0.0);
+        ctx.put("T_mem_target_ratio", 0.75);
+        ctx.put("K_vm_ram_swap_up_min_ratio", 1.05);
+        ctx.put("VM_MEM_USED__MAX__W30", 30_000.0);
+
+        List<ServiceRecommendation> recs =
+                List.of(
+                        new ServiceRecommendation(
+                                2,
+                                "t",
+                                "R-VM-RAM-UP-02",
+                                "add_ram",
+                                "",
+                                "x",
+                                List.of(),
+                                "high",
+                                30,
+                                30,
+                                List.of(),
+                                ""));
+
+        ResourceSizingRow row = ResourceSizingCalculator.virtualMachine(ctx, recs, "p", "P", 1, "vm", 1);
+        assertThat(row.ramDeltaExact()).isPositive();
+    }
+
+    @Test
     @DisplayName("VM DOWN blocked by gate: To-Be не меняется (cpu/ram/disk)")
     void vmDown_blockedByGate() {
         Map<String, Double> ctx = new HashMap<>();
@@ -268,14 +299,13 @@ class ResourceSizingCalculatorTest {
         assertThat(row.hddToBe()).isEqualTo(row.hddAsIs() + row.hddDelta());
     }
 
-    @ParameterizedTest(name = "VM DISK {0}: toBeExactMiB={1}")
+    @ParameterizedTest(name = "VM DISK {0}")
     @CsvSource({
-        // UP: uses max(fsPeak30, forecast) before /t
-        "R-VM-DISK-UP-01, 150000",
-        // DOWN: uses fsPeak90 before /t
-        "R-VM-DISK-DOWN-01, 100000",
+        "R-VM-DISK-UP-01",
+        "R-VM-DISK-UP-02",
+        "R-VM-DISK-DOWN-01",
     })
-    void vmDiskBranches(String code, double numer) {
+    void vmDiskBranches(String code) {
         Map<String, Double> ctx = new HashMap<>();
         ctx.put("VM_VCPU_COUNT", 1.0);
         ctx.put("VM_MEM_TOTAL", 0.0);
@@ -302,9 +332,17 @@ class ResourceSizingCalculatorTest {
                                 ""));
 
         ResourceSizingRow row = ResourceSizingCalculator.virtualMachine(ctx, recs, "p", "P", 1, "vm", 1);
-        // toBeExact = ceil(numer/t)
-        double expectToBeExact = Math.ceil(numer / 0.7 - 1e-9);
-        assertThat(row.hddToBeExact()).isEqualTo(expectToBeExact / 1024.0);
+        double expectMiB =
+                switch (code) {
+                    case "R-VM-DISK-UP-01" -> Math.max(Math.ceil(120_000.0 / 0.7 - 1e-9), 200_000.0);
+                    case "R-VM-DISK-UP-02" -> {
+                        double numer = Math.max(150_000.0, 120_000.0);
+                        yield Math.max(Math.ceil(numer / 0.7 - 1e-9), 200_000.0);
+                    }
+                    case "R-VM-DISK-DOWN-01" -> Math.ceil(100_000.0 / 0.7 - 1e-9);
+                    default -> 0.0;
+                };
+        assertThat(row.hddToBeExact()).isEqualTo(expectMiB / 1024.0);
         assertThat(row.hddToBe()).isEqualTo(row.hddAsIs() + row.hddDelta());
     }
 
@@ -343,7 +381,7 @@ class ResourceSizingCalculatorTest {
 
     @ParameterizedTest(name = "OKD CPU {0}: toBeExact={1}")
     @CsvSource({
-        "R-NS-CPU-UP-01, 10",
+        "R-NS-CPU-UP-01, 11",
         "R-NS-CPU-DOWN-01, 10",
     })
     void okdCpuUpDown(String code, double toBeExact) {

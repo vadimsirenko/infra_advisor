@@ -781,15 +781,15 @@
 
                             <div class="rec-side-block">
                               <div class="rec-side-h">Предложение (Δ)</div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.cpu_delta)">
+                              <div class="rec-side-row" x-show="showSizingDeltaForDim(sizingRow.cpu_delta, 'cpu')">
                                 <span class="rec-side-k">CPU</span>
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.cpu_delta)" x-text="fmtCardSizing(sizingRow.cpu_delta, 'cpu')"></span>
                               </div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.ram_delta)">
+                              <div class="rec-side-row" x-show="showSizingDeltaForDim(sizingRow.ram_delta, 'ram')">
                                 <span class="rec-side-k">RAM (GiB)</span>
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.ram_delta)" x-text="fmtCardSizing(sizingRow.ram_delta, 'ram')"></span>
                               </div>
-                              <div class="rec-side-row" x-show="hasNonZeroDelta(sizingRow.hdd_delta)">
+                              <div class="rec-side-row" x-show="showSizingDeltaForDim(sizingRow.hdd_delta, 'disk')">
                                 <span class="rec-side-k" x-text="diskLabel() + ' (GiB)'"></span>
                                 <span class="rec-side-v" :class="deltaTextClass(sizingRow.hdd_delta)" x-text="fmtCardSizing(sizingRow.hdd_delta, 'hdd')"></span>
                               </div>
@@ -799,7 +799,7 @@
                               <div class="rec-side-h">Как считали (формула + подстановка)</div>
 
                               <!-- CPU -->
-                              <template x-if="hasNonZeroDelta(sizingRow.cpu_delta) && winnerRecByDim('cpu')">
+                              <template x-if="showSizingExplainForDim('cpu')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h">CPU</div>
                                   <div class="rec-mini-meta">
@@ -816,7 +816,7 @@
                               </template>
 
                               <!-- RAM -->
-                              <template x-if="hasNonZeroDelta(sizingRow.ram_delta) && winnerRecByDim('ram')">
+                              <template x-if="showSizingExplainForDim('ram')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h">RAM</div>
                                   <div class="rec-mini-meta">
@@ -833,7 +833,7 @@
                               </template>
 
                               <!-- HDD -->
-                              <template x-if="hasNonZeroDelta(sizingRow.hdd_delta) && winnerRecByDim('disk')">
+                              <template x-if="showSizingExplainForDim('disk')">
                                 <div class="rec-mini">
                                   <div class="rec-mini-h" x-text="diskLabel()"></div>
                                   <div class="rec-mini-meta">

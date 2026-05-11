@@ -2,6 +2,7 @@ package com.infraadvisor.service;
 
 import com.infraadvisor.domain.InfraTypeCodes;
 import com.infraadvisor.service.analysis.AnalysisContextBatchLoader;
+import com.infraadvisor.service.OkdVmMetricCollectService;
 import com.infraadvisor.service.snapshot.AnalysisSnapshotRepository;
 import com.infraadvisor.service.snapshot.AnalysisSnapshotService;
 import java.time.Instant;
@@ -40,6 +41,7 @@ public class CollectorAnalysisRunWorker {
     private final AnalysisSnapshotRepository snapshotRepository;
     private final AnalysisSnapshotService snapshotService;
     private final AnalysisContextBatchLoader contextBatchLoader;
+    private final OkdVmMetricCollectService okdVmMetricCollectService;
 
     @Scheduled(fixedDelayString = "${analysis.collector-log-worker.tick-delay-ms:3000}")
     public void tick() {
@@ -154,6 +156,23 @@ public class CollectorAnalysisRunWorker {
                                 envId,
                                 "");
             } else {
+                Integer ctId =
+                        InfraTypeCodes.VM.equals(infra) && vmId != null
+                                ? okdVmMetricCollectService.resolveOrInsertVmCollectTarget(vmId)
+                                : InfraTypeCodes.OKD.equals(infra) && okdId != null
+                                        ? okdVmMetricCollectService.resolveOrInsertOkdCollectTarget(okdId)
+                                        : null;
+                if (ctId == null) {
+                    fail(
+                            collectorRunId,
+                            "Не удалось определить collect_target для infra_type="
+                                    + infra
+                                    + " vm_id="
+                                    + vmId
+                                    + " okd_id="
+                                    + okdId);
+                    return;
+                }
                 // Ставим в очередь analysis_run (force) и сразу считаем (чтобы результат был готов для UI).
                 analysisRunId =
                         snapshotRepository.enqueueRunForce(
@@ -164,7 +183,7 @@ public class CollectorAnalysisRunWorker {
                                 toTs,
                                 productId,
                                 envId,
-                                null,
+                                ctId,
                                 "");
             }
             if (analysisRunId == null) {
@@ -186,11 +205,13 @@ public class CollectorAnalysisRunWorker {
                     """,
                     collectorRunId);
         } catch (Exception e) {
+            log.error("Задание collector_run_log id={} (analysis) завершилось с ошибкой", collectorRunId, e);
             fail(collectorRunId, e.getMessage());
         }
     }
 
     private void fail(Integer runId, String msg) {
+        log.warn("collector_run_log id={} помечено как failed: {}", runId, msg == null ? "" : msg);
         try {
             jdbc.update(
                     """

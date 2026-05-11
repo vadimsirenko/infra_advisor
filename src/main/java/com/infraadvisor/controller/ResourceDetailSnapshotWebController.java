@@ -1,5 +1,6 @@
 package com.infraadvisor.controller;
 
+import com.infraadvisor.domain.InfraTypeCodes;
 import com.infraadvisor.dto.ResourceDetailSnapshotDtos.SnapshotResponse;
 import com.infraadvisor.openapi.OpenApiDoc;
 import com.infraadvisor.service.snapshot.AnalysisSnapshotService;
@@ -22,15 +23,30 @@ public class ResourceDetailSnapshotWebController {
 
     private final AnalysisSnapshotService snapshotService;
 
-    @Operation(summary = "Снапшот карточки ресурса (VM/OKD)")
+    @Operation(summary = "Снапшот карточки ресурса (VM/OKD/контейнер сервиса)")
     @OpenApiDoc.Ok200
     @GetMapping("/resource-detail/snapshot")
     public SnapshotResponse snapshot(
             @RequestParam(name = "infra_type") String infraType,
             @RequestParam(required = false, name = "virtual_machine_id") Integer virtualMachineId,
             @RequestParam(required = false, name = "okd_id") Integer okdId,
+            @RequestParam(required = false, name = "service_id") Integer serviceId,
+            @RequestParam(required = false, name = "product_id") Integer productId,
+            @RequestParam(required = false, name = "environment_id") Integer environmentId,
+            @RequestParam(required = false, name = "collect_target_id") Integer collectTargetId,
             @RequestParam(required = false, name = "from_ts") String fromTs,
             @RequestParam(required = false, name = "to_ts") String toTs) {
+        String infra = infraType == null ? "" : infraType.trim().toLowerCase();
+        if (InfraTypeCodes.OKD_CONTAINER.equals(infra)
+                || InfraTypeCodes.DOCKER.equals(infra)
+                || InfraTypeCodes.KEYCLOAK.equals(infra)) {
+            if (serviceId == null || productId == null || environmentId == null) {
+                throw new IllegalArgumentException(
+                        "Для контейнера нужны service_id, product_id, environment_id (и infra_type)");
+            }
+            return snapshotService.getOrEnqueueServiceContainerSnapshot(
+                    infra, serviceId, productId, environmentId, collectTargetId, fromTs, toTs);
+        }
         return snapshotService.getOrEnqueueVmOkdSnapshot(infraType, virtualMachineId, okdId, fromTs, toTs);
     }
 }

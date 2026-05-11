@@ -39,12 +39,48 @@ test.describe('Карточка ресурса (контейнер): колон�
       route.fulfill(json({}, { collect_target_id: 9001 })),
     );
 
+    const longText = 'W'.repeat(6000);
+    const longRec = {
+      rule_id: 10,
+      result_status: 'add_cpu',
+      description: longText,
+      methodology_code: 'R-SVC-CPU-UP-01',
+      formula: 'ceil(CPU_MAX * K)',
+      formula_context: [{ key: 'CPU_MAX', value: 0.9 }],
+    };
+
+    await page.route('**/resource-detail/snapshot**', (route) =>
+      route.fulfill(
+        json({}, {
+          status: 'READY',
+          recommendations: [longRec],
+          triggered_rules: [{ competition_rank: 1, recommendation: longRec }],
+          winner_rules: [],
+          metric_context: {},
+          has_issues: true,
+          load_score: 1.25,
+          sizing_row: {
+            resource_card_type: 'container',
+            resource_card_id: SERVICE_ID,
+            cpu_as_is: 0.5,
+            cpu_delta: 0.1,
+            cpu_to_be: 0.6,
+            ram_as_is: 0.25,
+            ram_delta: 0,
+            hdd_as_is: 1,
+            hdd_delta: 0,
+          },
+          analysis_from_ts: '2025-01-01T00:00:00Z',
+          analysis_to_ts: '2025-01-31T23:59:59Z',
+        }),
+      ),
+    );
+
     await page.route((url) => {
       const u = new URL(url);
       return u.pathname === '/metric' || u.pathname === '/metric/';
     }, (route) => route.fulfill(json({}, [])));
 
-    const longText = 'W'.repeat(6000);
     await page.route('**/analyze', async (route) => {
       if (route.request().method() !== 'POST') {
         await route.continue();
@@ -136,10 +172,10 @@ test.describe('Карточка ресурса (контейнер): колон�
   });
 
   /**
-   * Регрессия: справа должен быть тот же sizing, что посчитан вместе с рекомендациями в /analyze,
-   * а не «левый порог из таблицы» вторым запросом (исторически расходились контексты).
+   * Регрессия: справа — sizing из единого снэпшота (/resource-detail/snapshot), без второго запроса
+   * к таблице управления ресурсами.
    */
-  test('правая колонка: Δ CPU из sizing_row в /analyze; таблица при этом не вызывается', async ({ page }) => {
+  test('правая колонка: Δ CPU из sizing_row в /resource-detail/snapshot; таблица при этом не вызывается', async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 900 });
     await mockUiApi(page);
 
@@ -172,16 +208,24 @@ test.describe('Карточка ресурса (контейнер): колон�
       return u.pathname === '/metric' || u.pathname === '/metric/';
     }, (route) => route.fulfill(json({}, [])));
 
-    await page.route('**/analyze', async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.continue();
-        return;
-      }
-      await route.fulfill(
-        json({}, [
-          {
-            recommendations: [
-              {
+    await page.route('**/resource-detail/snapshot**', (route) =>
+      route.fulfill(
+        json({}, {
+          status: 'READY',
+          recommendations: [
+            {
+              rule_id: 10,
+              result_status: 'add_cpu',
+              description: 'CPU up',
+              methodology_code: 'R-SVC-CPU-UP-01',
+              formula: '1 > 0',
+              formula_context: [],
+            },
+          ],
+          triggered_rules: [
+            {
+              competition_rank: 1,
+              recommendation: {
                 rule_id: 10,
                 result_status: 'add_cpu',
                 description: 'CPU up',
@@ -189,31 +233,35 @@ test.describe('Карточка ресурса (контейнер): колон�
                 formula: '1 > 0',
                 formula_context: [],
               },
-            ],
-            has_issues: true,
-            load_score: 1.25,
-            sizing_row: {
-              product_code: 'SNP',
-              product_name: 'SNP',
-              environment_id: 10,
-              resource_type: 'Pod',
-              resource_name: 'svc-coll',
-              cpu_as_is: 0.1,
-              cpu_to_be: 0.877,
-              cpu_delta: 0.777,
-              ram_as_is: 0.16,
-              ram_to_be: 0.16,
-              ram_delta: 0,
-              hdd_as_is: 0,
-              hdd_to_be: 0,
-              hdd_delta: 0,
-              resource_card_type: 'container',
-              resource_card_id: SERVICE_ID,
             },
+          ],
+          winner_rules: [],
+          metric_context: {},
+          has_issues: true,
+          load_score: 1.25,
+          sizing_row: {
+            product_code: 'SNP',
+            product_name: 'SNP',
+            environment_id: 10,
+            resource_type: 'Pod',
+            resource_name: 'svc-coll',
+            cpu_as_is: 0.1,
+            cpu_to_be: 0.877,
+            cpu_delta: 0.777,
+            ram_as_is: 0.16,
+            ram_to_be: 0.16,
+            ram_delta: 0,
+            hdd_as_is: 0,
+            hdd_to_be: 0,
+            hdd_delta: 0,
+            resource_card_type: 'container',
+            resource_card_id: SERVICE_ID,
           },
-        ]),
-      );
-    });
+          analysis_from_ts: '2025-06-01T00:00:00Z',
+          analysis_to_ts: '2025-06-30T00:00:00Z',
+        }),
+      ),
+    );
 
     await page.route('**/resource-management/table**', async (route) => {
       if (route.request().method() !== 'POST') {

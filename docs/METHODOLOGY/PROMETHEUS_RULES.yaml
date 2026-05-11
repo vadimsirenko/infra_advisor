@@ -324,8 +324,6 @@ groups:
               (vm:mem_total_bytes > 128 * 1024 * 1024 * 1024) * 8 * 1024 * 1024 * 1024
             )
           )
-          or
-          avg_over_time(vm:swapout_pages_per_second:rate5m[24h]) > 0
         for: 1h
         labels:
           severity: info
@@ -333,12 +331,26 @@ groups:
           scope: vm
           rule_id: R-VM-RAM-UP-01
         annotations:
-          summary: "VM RAM increase candidate"
+          summary: "VM RAM increase candidate (MemAvailable)"
           description: |
-            MemAvailable is too low or swap is observed.
-            Recommended target formula:
-            target_ram_bytes = ceil(max_over_time(vm:mem_used_bytes[30d]) / 0.75)
-            increase = target_ram_bytes - current_ram_bytes
+            MemAvailable is too low (bucketed floor vs total).
+            Recommended target formula (align InfraAdvisor DB):
+            target_ram_bytes = max(ceil(max_over_time(vm:mem_used_bytes[30d]) / 0.75), current_ram_bytes)
+
+      - alert: RVMRAMUp02
+        expr: |
+          avg_over_time(vm:swapout_pages_per_second:rate5m[24h]) > 0
+        for: 1h
+        labels:
+          severity: info
+          class: recommendation
+          scope: vm
+          rule_id: R-VM-RAM-UP-02
+        annotations:
+          summary: "VM RAM increase candidate (swap pressure)"
+          description: |
+            Sustained swap-out observed. InfraAdvisor uses T_vm_swap_out_min on daily aggregates; sizing uses
+            max(ceil(mem_used_peak_30d / T_mem_target_ratio), ceil(current_ram * K_vm_ram_swap_up_min_ratio)).
 
       - alert: RVMRAMDown01
         expr: |
@@ -346,8 +358,6 @@ groups:
             max_over_time(vm:mem_used_bytes[30d])
             / on(instance) clamp_min(vm:mem_total_bytes, 1)
           ) < 0.50
-          and
-          max_over_time(vm:swapout_pages_per_second:rate5m[30d]) == 0
           and
           max_over_time(vm:network_errors_drops_per_second:rate5m[30d]) == 0
         for: 6h
@@ -359,7 +369,7 @@ groups:
         annotations:
           summary: "VM RAM decrease candidate"
           description: |
-            Memory peak is low and swap is absent.
+            Memory peak is low vs allocated RAM (swap check removed from rule; add-RAM rules take precedence in app).
             Recommended target formula:
             raw_target_ram_bytes = ceil(max_over_time(vm:mem_used_bytes[30d]) / 0.75)
             safe_target_ram_bytes = max(raw_target_ram_bytes, ceil(current_ram_bytes * 0.85))

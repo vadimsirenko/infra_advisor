@@ -5,6 +5,7 @@ import com.infraadvisor.dto.AnalyzeDtos.ServiceRecommendation;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -311,9 +312,60 @@ public final class ResourceSizingCalculator {
             if (blockedDownSizing(r)) {
                 continue;
             }
-            out.merge(dim, r, (a, b) -> a.ruleId() <= b.ruleId() ? a : b);
+            out.merge(dim, r, ResourceSizingCalculator::pickSizingWinnerSameDimension);
         }
         return out;
+    }
+
+    /**
+     * На одной оси при конфликте предпочитаем правило «увеличить/expand» (код *-UP-*), затем меньший {@code ruleId}.
+     * Дополняет {@code dropContradictingSizingRecs} на случай, если даунсайз всё же попал в список.
+     */
+    private static ServiceRecommendation pickSizingWinnerSameDimension(ServiceRecommendation a, ServiceRecommendation b) {
+        int ra = sizingPolarityRank(a.methodologyCode());
+        int rb = sizingPolarityRank(b.methodologyCode());
+        if (ra != rb) {
+            return ra > rb ? a : b;
+        }
+        return a.ruleId() <= b.ruleId() ? a : b;
+    }
+
+    /** Выше ранг — предпочтительнее при merge на оси (UP > нейтрально > DOWN). */
+    private static int sizingPolarityRank(String methodologyCode) {
+        if (methodologyCode == null || methodologyCode.isBlank()) {
+            return 1;
+        }
+        String c = methodologyCode.trim();
+        if (c.contains("-UP-")) {
+            return 2;
+        }
+        if (c.contains("-DOWN-")) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /**
+     * Правило, по которому для оси выбирается To-Be в сайзинге (тот же выбор, что внутри {@link #winners}).
+     *
+     * <p>Нужен карточке ресурса: если Δ по оси ненулевая, а список «эффективных» рекомендаций отфильтровал все
+     * правила этой оси только из-за рассинхрона статуса со знаком Δ (исторически R-VM-RAM-UP-01 до разделения MemAvail/swap),
+     * всё равно показываем победителя — иначе справа цифры, слева пусто.
+     */
+    public static ServiceRecommendation sizingWinnerForAxis(List<ServiceRecommendation> recs, String axis) {
+        if (recs == null || recs.isEmpty() || axis == null || axis.isBlank()) {
+            return null;
+        }
+        String key = axis.trim().toLowerCase(Locale.ROOT);
+        return winners(recs).get(key);
+    }
+
+    /** Победители по осям cpu/ram/disk (копия внутренней карты {@link #winners}). */
+    public static Map<String, ServiceRecommendation> sizingWinnersMap(List<ServiceRecommendation> recs) {
+        if (recs == null || recs.isEmpty()) {
+            return Map.of();
+        }
+        return Map.copyOf(winners(recs));
     }
 
     /**
@@ -335,8 +387,10 @@ public final class ResourceSizingCalculator {
     private static String dimension(String methodologyCode) {
         return switch (methodologyCode) {
             case "R-SVC-CPU-UP-01",
+                    "R-SVC-CPU-UP-02",
                     "R-SVC-CPU-DOWN-01",
                     "R-VM-CPU-UP-01",
+                    "R-VM-CPU-UP-02",
                     "R-VM-CPU-DOWN-01",
                     "R-NS-CPU-UP-01",
                     "R-NS-CPU-DOWN-01" -> "cpu";
@@ -344,12 +398,14 @@ public final class ResourceSizingCalculator {
                     "R-SVC-RAM-UP-02",
                     "R-SVC-RAM-DOWN-01",
                     "R-VM-RAM-UP-01",
+                    "R-VM-RAM-UP-02",
                     "R-VM-RAM-DOWN-01",
                     "R-NS-RAM-UP-01",
                     "R-NS-RAM-DOWN-01" -> "ram";
             case "R-SVC-EPH-UP-01",
                     "R-SVC-EPH-DOWN-01",
                     "R-VM-DISK-UP-01",
+                    "R-VM-DISK-UP-02",
                     "R-VM-DISK-DOWN-01",
                     "R-NS-STOR-UP-01",
                     "R-NS-STOR-DOWN-01" -> "disk";
@@ -366,7 +422,7 @@ public final class ResourceSizingCalculator {
         return switch (code) {
             // Для контейнеров CPU лимит может быть дробным (например 0.2 core), поэтому НЕ округляем до целых.
             // Иначе "даунсайз" почти всегда упирается в 1 core и выглядит как апсайз (как в кейсе пользователя).
-            case "R-SVC-CPU-UP-01" -> Math.max(ratio(peak, t), cpuAsIs);
+            case "R-SVC-CPU-UP-01", "R-SVC-CPU-UP-02" -> Math.max(ratio(peak, t), cpuAsIs);
             case "R-SVC-CPU-DOWN-01" -> Math.max(ratio(peak, t), cpuAsIs * 0.75);
             default -> cpuAsIs;
         };
@@ -412,7 +468,7 @@ public final class ResourceSizingCalculator {
         }
         double peak = d(ctx, "VM_CPU_CORES__MAX__W30");
         return switch (code) {
-            case "R-VM-CPU-UP-01" -> ceilRatio(peak, t);
+            case "R-VM-CPU-UP-01", "R-VM-CPU-UP-02" -> Math.max(ceilRatio(peak, t), Math.ceil(vcpuAsIs - 1e-9));
             case "R-VM-CPU-DOWN-01" -> Math.max(ceilRatio(peak, t), Math.ceil(vcpuAsIs * 0.75 - 1e-9));
             default -> vcpuAsIs;
         };
@@ -424,7 +480,7 @@ public final class ResourceSizingCalculator {
             t = 0.75;
         }
         double peak = d(ctx, "VM_MEM_USED__MAX__W30");
-        if (peak <= 0 && "R-VM-RAM-UP-01".equals(code)) {
+        if (peak <= 0 && ("R-VM-RAM-UP-01".equals(code) || "R-VM-RAM-UP-02".equals(code))) {
             double tot = d(ctx, "VM_MEM_TOTAL__MAX__W30");
             if (tot <= 0) {
                 tot = d(ctx, "VM_MEM_TOTAL__MAX__W7");
@@ -434,8 +490,14 @@ public final class ResourceSizingCalculator {
                 peak = Math.max(0.0, tot - Math.max(0.0, avail));
             }
         }
+        double kSwapUp = d(ctx, "K_vm_ram_swap_up_min_ratio");
+        if (kSwapUp <= 0) {
+            kSwapUp = 1.05;
+        }
         return switch (code) {
-            case "R-VM-RAM-UP-01" -> ceilRatio(peak, t);
+            // Не ниже текущей RAM: статус add_ram и отрицательная Δ по одной оси не должны сходиться.
+            case "R-VM-RAM-UP-01" -> Math.max(ceilRatio(peak, t), ramAsIsMiB);
+            case "R-VM-RAM-UP-02" -> Math.max(ceilRatio(peak, t), Math.ceil(ramAsIsMiB * kSwapUp - 1e-9));
             case "R-VM-RAM-DOWN-01" -> Math.max(ceilRatio(peak, t), Math.ceil(ramAsIsMiB * 0.85 - 1e-9));
             default -> ramAsIsMiB;
         };
@@ -447,14 +509,13 @@ public final class ResourceSizingCalculator {
             t = 0.7;
         }
         return switch (code) {
-            case "R-VM-DISK-UP-01" -> {
-                double fsPeak = d(ctx, "VM_FS_USED__MAX__W30");
+            case "R-VM-DISK-UP-01" -> Math.max(
+                    ceilRatio(d(ctx, "VM_FS_USED__MAX__W30"), t), Math.ceil(diskAsIsMiB - 1e-9));
+            case "R-VM-DISK-UP-02" -> {
                 double fc = d(ctx, "VM_FS_USED_LIN90_FORECAST");
-                double numer = fsPeak;
-                if (fc > 0) {
-                    numer = Math.max(numer, fc);
-                }
-                yield ceilRatio(numer, t);
+                double fsPeak = d(ctx, "VM_FS_USED__MAX__W30");
+                double numer = fc > 0 ? Math.max(fc, fsPeak) : fsPeak;
+                yield Math.max(ceilRatio(numer, t), Math.ceil(diskAsIsMiB - 1e-9));
             }
             case "R-VM-DISK-DOWN-01" -> ceilRatio(d(ctx, "VM_FS_USED__MAX__W90"), t);
             default -> diskAsIsMiB;
@@ -468,7 +529,7 @@ public final class ResourceSizingCalculator {
         }
         double used = d(ctx, "NS_QUOTA_CPU_USED__MAX__W30");
         return switch (code) {
-            case "R-NS-CPU-UP-01" -> ceilRatio(used, t);
+            case "R-NS-CPU-UP-01" -> Math.max(ceilRatio(used, t), Math.ceil(hardCores - 1e-9));
             case "R-NS-CPU-DOWN-01" -> Math.max(ceilRatio(used, t), Math.ceil(hardCores * 0.75 - 1e-9));
             default -> hardCores;
         };
@@ -481,7 +542,7 @@ public final class ResourceSizingCalculator {
         }
         double used = d(ctx, "NS_QUOTA_MEM_USED__MAX__W30");
         return switch (code) {
-            case "R-NS-RAM-UP-01" -> ceilRatio(used, t);
+            case "R-NS-RAM-UP-01" -> Math.max(ceilRatio(used, t), Math.ceil(hardMiB - 1e-9));
             case "R-NS-RAM-DOWN-01" -> Math.max(ceilRatio(used, t), Math.ceil(hardMiB * 0.85 - 1e-9));
             default -> hardMiB;
         };
@@ -493,7 +554,8 @@ public final class ResourceSizingCalculator {
             t = 0.7;
         }
         return switch (code) {
-            case "R-NS-STOR-UP-01" -> ceilRatio(d(ctx, "NS_QUOTA_STOR_USED__MAX__W30"), t);
+            case "R-NS-STOR-UP-01" -> Math.max(
+                    ceilRatio(d(ctx, "NS_QUOTA_STOR_USED__MAX__W30"), t), Math.ceil(hardMiB - 1e-9));
             case "R-NS-STOR-DOWN-01" -> ceilRatio(d(ctx, "NS_QUOTA_STOR_USED__MAX__W60"), t);
             default -> hardMiB;
         };
