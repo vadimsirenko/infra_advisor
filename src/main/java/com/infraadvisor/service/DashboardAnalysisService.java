@@ -84,6 +84,7 @@ public class DashboardAnalysisService {
                                 null,
                                 b.loadScore(),
                                 b.hasIssues(),
+                                b.sizingRow(),
                                 recs));
             }
             analysisService.enqueueMissingContainerSnapshotsForProductEnv(pid, eid, effective);
@@ -138,6 +139,7 @@ public class DashboardAnalysisService {
                                 v.getId(),
                                 b.loadScore(),
                                 b.hasIssues(),
+                                b.sizingRow(),
                                 recs));
             }
         }
@@ -187,6 +189,7 @@ public class DashboardAnalysisService {
                                 o.getId(),
                                 b.loadScore(),
                                 b.hasIssues(),
+                                b.sizingRow(),
                                 recs));
             }
         }

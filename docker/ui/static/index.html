@@ -253,10 +253,33 @@
                   </div>
                 </div>
 
+                <!-- Текущий сайзинг: всегда на карточке (значения из снапшота анализа) -->
+                <div class="svc-card-sizing">
+                  <div class="svc-card-sizing__title">Текущий сайзинг</div>
+                  <div x-show="r.sizing_row" class="svc-card-sizing__grid">
+                    <span class="svc-card-sizing__item">
+                      <span class="svc-card-sizing__k">CPU</span>
+                      <span class="svc-card-sizing__v"
+                            x-text="fmtDashboardCardSizing(r.sizing_row.cpu_as_is, 'cpu', r.infra_type)"></span>
+                    </span>
+                    <span class="svc-card-sizing__item">
+                      <span class="svc-card-sizing__k">RAM (GiB)</span>
+                      <span class="svc-card-sizing__v"
+                            x-text="fmtDashboardCardSizing(r.sizing_row.ram_as_is, 'ram', r.infra_type)"></span>
+                    </span>
+                    <span class="svc-card-sizing__item">
+                      <span class="svc-card-sizing__k" x-text="diskLabelForDashboardInfra(r.infra_type) + ' (GiB)'"></span>
+                      <span class="svc-card-sizing__v"
+                            x-text="fmtDashboardCardSizing(r.sizing_row.hdd_as_is, 'hdd', r.infra_type)"></span>
+                    </span>
+                  </div>
+                  <div x-show="!r.sizing_row" class="svc-card-sizing__empty">Нет данных сайзинга в снапшоте</div>
+                </div>
+
                 <!-- Норма -->
                 <div x-show="!r.has_issues" class="rec-ok">✓ Нет рекомендаций</div>
 
-                <!-- Список рекомендаций -->
+                <!-- Список рекомендаций (только действие + код правила; подробности — в карточке ресурса) -->
                 <div x-show="r.has_issues" class="rec-list">
                   <template x-for="rec in r.recommendations" :key="rec.rule_id">
                     <div class="rec-item">
@@ -267,35 +290,10 @@
                         <div class="rec-status"
                              :style="'color:'+statusInfo(rec.result_status).color"
                              x-text="statusInfo(rec.result_status).label"></div>
-                        <div x-show="rec.methodology_code" style="margin-top:2px;font-size:12px;color:#64748b">
-                          <code x-text="rec.methodology_code"></code>
+                        <div x-show="rec.methodology_code || rec.rule_name"
+                             style="margin-top:2px;font-size:12px;color:#64748b">
+                          <code x-text="rec.methodology_code || rec.rule_name"></code>
                         </div>
-                        <div x-show="rec.confidence || (rec.data_days_needed && rec.data_days)" style="margin-top:2px">
-                          <span class="badge-infra" style="font-size:11px;background:#f1f5f9;color:#334155"
-                                x-text="'Confidence: ' + (rec.confidence || '—')"></span>
-                          <span x-show="rec.data_days_needed"
-                                class="badge-infra"
-                                style="font-size:11px;background:#f8fafc;color:#64748b;margin-left:6px"
-                                x-text="(rec.data_days || 0) + ' из ' + rec.data_days_needed + ' суток'"></span>
-                        </div>
-                        <div x-show="rec.blocked_by && rec.blocked_by.length" style="margin-top:4px;font-size:12px;color:#b45309">
-                          Заблокировано gate: <span x-text="(rec.blocked_by || []).join(', ')"></span>
-                        </div>
-                        <div x-show="rec.notes" style="margin-top:4px;font-size:12px;color:#64748b" x-text="rec.notes"></div>
-                        <div class="rec-detail" x-text="rec.description"></div>
-                        <!-- Формульное правило -->
-                        <template x-if="rec.formula">
-                          <div class="rec-formula-block">
-                            <code class="rec-formula" x-text="rec.formula"></code>
-                            <span x-show="rec.formula_context && rec.formula_context.length" class="rec-ctx">
-                              <template x-for="e in (rec.formula_context || [])" :key="e.key">
-                                <span class="rec-ctx-item">
-                                  <code x-text="e.key"></code><span x-text="' = ' + formatFormulaCtxValue(e.key, e.value)"></span>
-                                </span>
-                              </template>
-                            </span>
-                          </div>
-                        </template>
                       </div>
                     </div>
                   </template>
@@ -704,10 +702,15 @@
                       ✓ Нет рекомендаций
                     </div>
 
-                    <!-- 2 колонки: слева правила, справа — описание рекомендации (как в «Управление ресурсами») -->
-                    <div x-show="recommendations.length > 0" class="rec-split">
+                    <!-- 2 колонки: слева правила, справа — сайзинг (показываем сайзинг и без сработавших правил) -->
+                    <div x-show="recommendations.length > 0 || sizingRow" class="rec-split">
                       <!-- Левая колонка (2/3): сработанные правила -->
                       <div class="rec-split__left rec-list">
+                        <div x-show="recommendations.length === 0 && sizingRow"
+                             class="rec-ok"
+                             style="background:transparent;border:none;padding:8px 0;color:#64748b;font-size:14px">
+                          Сработавших правил нет — справа текущий сайзинг по данным анализа.
+                        </div>
                         <template x-for="rec in recommendations" :key="rec.rule_id">
                           <div class="rec-item">
                             <span class="rec-icon"
@@ -753,7 +756,8 @@
 
                       <!-- Правая колонка (1/3): мини-объяснение с цифрами -->
                       <div class="rec-split__right">
-                        <div class="rec-side-title">Рекомендация (кратко)</div>
+                        <div class="rec-side-title"
+                             x-text="(recommendations && recommendations.length) ? 'Рекомендация (кратко)' : 'Сайзинг'"></div>
 
                         <template x-if="!sizingRow">
                           <div class="empty-state" style="padding:12px 0">

@@ -125,6 +125,8 @@ public class AnalyzeDtos {
             Integer resourceId,
             double loadScore,
             boolean hasIssues,
+            /** As-Is / To-Be / Δ из того же снапшота, что и рекомендации (для подписи на карточке). */
+            ResourceSizingRow sizingRow,
             List<ServiceRecommendation> recommendations) {
 
         public DashboardAnalysisCard {

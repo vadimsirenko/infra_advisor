@@ -519,6 +519,7 @@ function pageDashboard() {
         };
         const cards = await post('/dashboard/analysis-run', body) || [];
         const unified = (cards || []).map(c => {
+          const sizingRow = c.sizing_row != null ? c.sizing_row : (c.sizingRow ?? null);
           if (c.kind === 'container') {
             return {
               kind: 'container',
@@ -531,6 +532,7 @@ function pageDashboard() {
               service_id: c.service_id,
               load_score: c.load_score,
               has_issues: c.has_issues,
+              sizing_row: sizingRow,
               recommendations: c.recommendations || [],
             };
           }
@@ -546,6 +548,7 @@ function pageDashboard() {
             title_name: c.title_name || '',
             load_score: c.load_score,
             has_issues: c.has_issues,
+            sizing_row: sizingRow,
             recommendations: c.recommendations || [],
           };
         });
@@ -582,6 +585,26 @@ function pageDashboard() {
     formatFormulaCtxValue(k, v) {
       if (typeof v !== 'number') return v;
       return Number(v).toFixed(4);
+    },
+
+    /** Подпись диска/storage на карточке дашборда (как на странице ресурса). */
+    diskLabelForDashboardInfra(infraType) {
+      const infra = String(infraType || '').toLowerCase();
+      if (infra === 'vm') return 'HDD (/)';
+      if (infra === 'okd' || infra === 'okd_container') return 'Storage';
+      return 'HDD';
+    },
+
+    /** Формат As-Is на карточке дашборда: VM/OKD — целые, контейнеры — десятичные. */
+    fmtDashboardCardSizing(n, kind, infraType) {
+      const infra = String(infraType || '').toLowerCase();
+      if (n == null || n === '') return '—';
+      const x = Number(n);
+      if (!Number.isFinite(x)) return '—';
+      if (infra === 'vm' || infra === 'okd') {
+        return String(Math.ceil(x));
+      }
+      return kind === 'cpu' ? x.toFixed(3) : x.toFixed(2);
     },
   };
 }

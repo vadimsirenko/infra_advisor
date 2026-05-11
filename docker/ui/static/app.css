@@ -1697,6 +1697,41 @@ canvas { padding: 12px 16px 8px; display: block; }
 .svc-card-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .svc-card-name { font-size: 13px; color: #334155; font-weight: 500; }
 .svc-card-meta { font-size: 11px; color: #94a3b8; }
+
+/* Текущий сайзинг на карточке дашборда (все типы инфры из снапшота) */
+.svc-card-sizing {
+  padding: 8px 16px 10px;
+  border-top: 1px solid #f1f5f9;
+  font-size: 12px;
+}
+.svc-card-sizing__title {
+  font-weight: 600;
+  color: #64748b;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.svc-card-sizing__grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.svc-card-sizing__item {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.svc-card-sizing__k { color: #64748b; font-size: 11px; }
+.svc-card-sizing__v {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: #1e293b;
+  font-weight: 600;
+  font-size: 13px;
+}
+.svc-card-sizing__empty { color: #94a3b8; font-size: 12px; }
+
 .sep { margin: 0 4px; }
 
 /* ── Load bar ────────────────────────────────────────────────────────── */
