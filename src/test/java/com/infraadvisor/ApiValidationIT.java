@@ -238,6 +238,21 @@ public class ApiValidationIT extends PostgresIntegrationTestBase {
     }
 
     @Test
+    @DisplayName("GET /metric-catalog/{id}: в ответе есть chart_label (подпись группы графика)")
+    void getMetricCatalogIncludesChartLabel() {
+        int id =
+                jdbc.queryForObject(
+                        "SELECT id FROM metric_catalog WHERE code='CPU_USAGE' AND infra_type='okd_container' LIMIT 1",
+                        Integer.class);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = rest.getForEntity("/metric-catalog/" + id, Map.class).getBody();
+        assertThat(body).isNotNull();
+        assertThat(body.get("chart_label"))
+                .as("chart_label совпадает с name, если в БД не задано отдельно")
+                .isEqualTo(body.get("name"));
+    }
+
+    @Test
     @DisplayName("GET /metric-catalog/{id}: 404 при отсутствующем id")
     void getMetricCatalogReturns404WhenMissing() {
         assertThat(rest.getForEntity("/metric-catalog/99999999", Map.class).getStatusCode().value()).isEqualTo(404);

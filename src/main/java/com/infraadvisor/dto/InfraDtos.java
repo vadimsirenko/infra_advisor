@@ -196,6 +196,8 @@ public final class InfraDtos {
             String handlerType,
             Object defaultRequestTemplate,
             int metricCoeff,
+            /** Отображаемая подпись группы графика: из БД или, если пусто, {@code name}. */
+            String chartLabel,
             List<String> tags) {}
 
     /**
@@ -211,7 +213,9 @@ public final class InfraDtos {
             String aggregation,
             String handlerType,
             JsonNode defaultRequestTemplate,
-            Integer metricCoeff) {}
+            Integer metricCoeff,
+            /** {@code null} или пустая строка — в БД {@code null} (подпись группы как {@code name}). */
+            String chartLabel) {}
 
     public record MetricCollectConfigRow(
             int id,
@@ -245,6 +249,7 @@ public final class InfraDtos {
 
     public static MetricCatalogRow fromCatalog(MetricCatalog m, List<String> tags) {
         int coeff = m.getMetricCoeff() != null ? m.getMetricCoeff() : 1;
+        String effectiveChartLabel = effectiveChartLabel(m);
         return new MetricCatalogRow(
                 m.getId(),
                 m.getCode(),
@@ -256,7 +261,17 @@ public final class InfraDtos {
                 m.getHandlerType(),
                 m.getDefaultRequestTemplate(),
                 coeff,
+                effectiveChartLabel,
                 tags != null ? tags : List.of());
+    }
+
+    /** Подпись группы для UI: непустой {@code chart_label} из БД, иначе {@code name}. */
+    public static String effectiveChartLabel(MetricCatalog m) {
+        String raw = m.getChartLabel();
+        if (raw != null && !raw.isBlank()) {
+            return raw.trim();
+        }
+        return m.getName() != null ? m.getName() : "";
     }
 
     /** Для POST каталога: {@code null} → 1, иначе целое ≥ 1. */

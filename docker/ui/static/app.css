@@ -1942,6 +1942,10 @@ canvas { padding: 12px 16px 8px; display: block; }
 
 /* Карточки графиков: даём тултипам выходить наружу, и выравниваем i вправо */
 .chart-card { overflow: visible; }
+.chart-card canvas {
+  display: block;
+  margin-top: 4px;
+}
 .chart-card__title {
   display: flex;
   align-items: baseline;
@@ -1992,6 +1996,34 @@ canvas { padding: 12px 16px 8px; display: block; }
 .metric-info:focus-visible .metric-info__tip {
   display: block;
 }
+
+/* Подсказка (i) у группы графиков: только список метрик, без второго заголовка (он уже у canvas). */
+.metric-info__tip--card {
+  top: auto;
+  bottom: calc(100% + 4px);
+  width: min(340px, 92vw);
+  padding: 0;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 8px;
+  border-left-width: 3px;
+  border-left-color: var(--accent-deep);
+  background: #fff;
+  box-shadow:
+    0 4px 6px -1px rgba(15, 23, 42, 0.07),
+    0 14px 24px -6px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+  text-align: left;
+}
+.metric-info__tip--card .metric-info__tip-body {
+  margin: 0;
+  padding: 6px 10px 7px;
+  font-size: 11px;
+  line-height: 1.42;
+  color: #475569;
+  background: #fff;
+  white-space: pre-wrap;
+}
+
 .metric-info:hover { border-color: var(--accent-deep); color: var(--accent-deep); }
 .metric-info:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-ring); }
 

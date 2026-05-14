@@ -149,7 +149,7 @@ public class ResourceAnalysisSnapshotRepository {
     public Optional<ResourceSnapshotBundle> loadBundleByCollectTargetId(int collectTargetId) {
         List<Long> ids =
                 jdbc.query(
-                        "SELECT id FROM resource_analysis_snapshot WHERE collect_target_id = ? LIMIT 1",
+                        "SELECT id FROM resource_analysis_snapshot WHERE collect_target_id = ? ORDER BY analyzed_at DESC NULLS LAST, id DESC LIMIT 1",
                         (rs, i) -> rs.getLong(1),
                         collectTargetId);
         if (ids.isEmpty()) {
@@ -702,7 +702,7 @@ public class ResourceAnalysisSnapshotRepository {
                       AND (?::int IS NULL OR s.product_id = ?::int)
                       AND (?::int IS NULL OR s.environment_id = ?::int)
                       AND (
-                        ? = false
+                        ?::int = 0
                         OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                    WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                       )
@@ -713,7 +713,7 @@ public class ResourceAnalysisSnapshotRepository {
                     productId,
                     environmentId,
                     environmentId,
-                    onlyWithRecommendations);
+                    onlyWithRecommendations ? 1 : 0);
         }
         return jdbc.query(
                 """
@@ -730,7 +730,7 @@ public class ResourceAnalysisSnapshotRepository {
                   AND (?::int IS NULL OR s.product_id = ?::int)
                   AND (?::int IS NULL OR s.environment_id = ?::int)
                   AND (
-                    ? = false
+                    ?::int = 0
                     OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                   )
@@ -743,7 +743,7 @@ public class ResourceAnalysisSnapshotRepository {
                 productId,
                 environmentId,
                 environmentId,
-                onlyWithRecommendations);
+                onlyWithRecommendations ? 1 : 0);
     }
 
     /** Строки для таблицы «Управление ресурсами» (OKD namespace). */
@@ -768,7 +768,7 @@ public class ResourceAnalysisSnapshotRepository {
                       AND (?::int IS NULL OR s.product_id = ?::int)
                       AND (?::int IS NULL OR s.environment_id = ?::int)
                       AND (
-                        ? = false
+                        ?::int = 0
                         OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                    WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                       )
@@ -779,7 +779,7 @@ public class ResourceAnalysisSnapshotRepository {
                     productId,
                     environmentId,
                     environmentId,
-                    onlyWithRecommendations);
+                    onlyWithRecommendations ? 1 : 0);
         }
         return jdbc.query(
                 """
@@ -796,7 +796,7 @@ public class ResourceAnalysisSnapshotRepository {
                   AND (?::int IS NULL OR s.product_id = ?::int)
                   AND (?::int IS NULL OR s.environment_id = ?::int)
                   AND (
-                    ? = false
+                    ?::int = 0
                     OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                   )
@@ -809,7 +809,7 @@ public class ResourceAnalysisSnapshotRepository {
                 productId,
                 environmentId,
                 environmentId,
-                onlyWithRecommendations);
+                onlyWithRecommendations ? 1 : 0);
     }
 
     /** OKD / Docker / Keycloak контейнеры: одна строка на collect_target. */
@@ -850,7 +850,7 @@ public class ResourceAnalysisSnapshotRepository {
                       AND (?::int IS NULL OR s.product_id = ?::int)
                       AND (?::int IS NULL OR s.environment_id = ?::int)
                       AND (
-                        ? = false
+                        ?::int = 0
                         OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                    WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                       )
@@ -860,7 +860,7 @@ public class ResourceAnalysisSnapshotRepository {
             args.add(productId);
             args.add(environmentId);
             args.add(environmentId);
-            args.add(onlyWithRecommendations);
+            args.add(onlyWithRecommendations ? 1 : 0);
             return jdbc.query(sql, mapSizing(), args.toArray());
         }
         String sql =
@@ -881,7 +881,7 @@ public class ResourceAnalysisSnapshotRepository {
                   AND (?::int IS NULL OR s.product_id = ?::int)
                   AND (?::int IS NULL OR s.environment_id = ?::int)
                   AND (
-                    ? = false
+                    ?::int = 0
                     OR EXISTS (SELECT 1 FROM resource_analysis_snapshot_rule r2
                                WHERE r2.snapshot_id = s.id AND r2.kind = 'FIRED')
                   )
@@ -893,7 +893,7 @@ public class ResourceAnalysisSnapshotRepository {
         args.add(productId);
         args.add(environmentId);
         args.add(environmentId);
-        args.add(onlyWithRecommendations);
+        args.add(onlyWithRecommendations ? 1 : 0);
         return jdbc.query(sql, mapSizing(), args.toArray());
     }
 

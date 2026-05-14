@@ -48,6 +48,79 @@ function displayUnit(unit, isMem) {
   return 'MB';
 }
 
+/** Диск / ФС / квоты storage — в GiB как в sizing справа (эвристика по коду каталога). */
+function isStorageMetricCode(code) {
+  const c = String(code || '').toUpperCase();
+  if (!c) return false;
+  return (
+    c.includes('FS_') ||
+    c.includes('STOR') ||
+    c.includes('EPH') ||
+    c.includes('DISK') ||
+    c.includes('QUOTA_STOR') ||
+    c.includes('NS_QUOTA_STOR')
+  );
+}
+
+/** RAM без storage-кодов. */
+function isRamMetricCode(code) {
+  if (isStorageMetricCode(code)) return false;
+  return isMemoryMetricCode(code);
+}
+
+/** CPU в ядрах; throttling и служебные запросы не смешиваем с «ядрами sizing». */
+function isCpuMetricCode(code) {
+  const c = String(code || '').toUpperCase();
+  if (!c.includes('CPU')) return false;
+  if (c.includes('THROTTLE') || c.includes('THROTTL')) return false;
+  if (c === 'FIND_CONTAINERS') return false;
+  return true;
+}
+
+/** Как ось/формат на карточке: cpu | ram | storage | other. */
+function metricSeriesAxisKind(code) {
+  if (isCpuMetricCode(code)) return 'cpu';
+  if (isRamMetricCode(code)) return 'ram';
+  if (isStorageMetricCode(code)) return 'storage';
+  return 'other';
+}
+
+/**
+ * Сырое значение из БД и metric_coeff → GiB (как RAM/HDD в правой колонке).
+ * coeff ≥ 1024³ — уже GiB после деления; 1024² — МиБ → /1024; иначе считаем байты при coeff=1.
+ */
+function rawToGiB(raw, metricCoeff) {
+  const n = Number(raw);
+  const c = metricCoeff == null ? 1 : parseMetricCoeff(metricCoeff);
+  if (!Number.isFinite(n) || !Number.isFinite(c) || c < 1) return NaN;
+  const after = n / c;
+  if (c >= 1024 * 1024 * 1024) return after;
+  if (c >= 1024 * 1024) return after / 1024;
+  return after / (1024 * 1024 * 1024);
+}
+
+/** Текст подсказки «i»: список метрик группы (название группы уже на карточке графика). */
+function buildChartGroupInfoBody(series) {
+  return (series || [])
+    .map((s) => {
+      const desc = (s.description && String(s.description).trim()) ? String(s.description).trim() : 'описание не задано';
+      let unitLine = s.unit || '—';
+      if (s.axisKind === 'cpu') unitLine = 'ядра';
+      else if (s.axisKind === 'ram' || s.axisKind === 'storage') unitLine = 'GiB';
+      const code = s.code || ('#' + s.metricId);
+      return `• ${code} — ${s.title} · ${unitLine}\n  ${desc}`;
+    })
+    .join('\n\n');
+}
+
+/** Стабильный id canvas для группы графиков. */
+function chartGroupDomId(chartLabel, index) {
+  const s = String(chartLabel || 'g');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h) + s.charCodeAt(i) | 0;
+  return 'cg_' + (h >>> 0).toString(16) + '_' + index;
+}
+
 /** Несколько записей за одну дату — сводка по политике агрегации метрики (как в каталоге и /analyze). */
 function aggregateMetricPointsForDay(points, policy) {
   const p = (policy || 'max').toLowerCase();
@@ -572,6 +645,56 @@ function pageDashboard() {
     },
 
     statusInfo(s) { return this.STATUS_ICON[s] || { icon: '?', color: '#9e9e9e', label: s }; },
+
+    /**
+     * Число в скобках к подписи рекомендации на дашборде (как Δ в «Управление ресурсами»):
+     * VM/OKD — целые, контейнеры — CPU три знака, RAM/диск — два.
+     */
+    fmtDashboardRecDelta(n, axis, infraType) {
+      const infra = String(infraType || '').toLowerCase();
+      if (n == null || n === '') return null;
+      const x = Number(n);
+      if (!Number.isFinite(x) || Math.abs(x) < 1e-9) return null;
+      if (infra === 'vm' || infra === 'okd') {
+        return String(Math.round(x));
+      }
+      return axis === 'cpu' ? x.toFixed(3) : x.toFixed(2);
+    },
+
+    /** Какое поле sizing_row даёт дельту для статуса правила (add_ram → ram_delta). */
+    _dashboardSizingDeltaField(resultStatus) {
+      const s = String(resultStatus || '').toLowerCase();
+      if (s === 'add_cpu' || s === 'reduce_cpu') return 'cpu_delta';
+      if (s === 'add_ram' || s === 'reduce_ram') return 'ram_delta';
+      if (s === 'expand_disk' || s === 'plan_disk_shrink') return 'hdd_delta';
+      return null;
+    },
+
+    _dashboardSizingDeltaAxis(field) {
+      if (field === 'cpu_delta') return 'cpu';
+      if (field === 'ram_delta') return 'ram';
+      if (field === 'hdd_delta') return 'hdd';
+      return 'ram';
+    },
+
+    /**
+     * Текст в списке рекомендаций карточки дашборда: «Увеличить RAM (+0.25)».
+     * Берём дельту из той же строки сайзинга, что и блок «Текущий сайзинг» на карточке.
+     */
+    dashboardRecStatusLabel(rec, card) {
+      const base = this.statusInfo(rec?.result_status).label;
+      const sizing = card?.sizing_row != null ? card.sizing_row : card?.sizingRow;
+      const field = this._dashboardSizingDeltaField(rec?.result_status);
+      if (!sizing || !field) return base;
+      const raw = sizing[field];
+      const axis = this._dashboardSizingDeltaAxis(field);
+      const txt = this.fmtDashboardRecDelta(raw, axis, card?.infra_type);
+      if (!txt) return base;
+      const n = Number(raw);
+      const signed = (Number.isFinite(n) && n > 0) ? `+${txt}` : txt;
+      return `${base} (${signed})`;
+    },
+
     productName(id) { return this.products.find(p => p.id === id)?.name || '—'; },
     envName(id)     { return this.envs.find(e => e.id === id)?.name || '—'; },
 
@@ -944,7 +1067,29 @@ function pageResourceManagement() {
       const t = r.resource_card_type;
       const id = r.resource_card_id;
       if (t == null || String(t).trim() === '' || id == null) return;
-      Alpine.store('nav').goResource(String(t), id);
+      const typ = String(t).trim().toLowerCase();
+      // У контейнера тот же id в разных контурах — без env карточка может открыть «не тот» контур.
+      if (typ === 'container') {
+        // Тот же service_id в разных контурах; без env бэкенд отдаёт «первый попавшийся» JOIN.
+        const fe = String(this.filterEnv || '').trim();
+        const fp = String(this.filterProduct || '').trim();
+        const eid = r.environment_id ?? r.environmentId;
+        const pid = r.product_id ?? r.productId;
+        // В sizing_row из снапшота environment_id иногда устаревший/ошибочный; таблица всегда по фильтрам —
+        // если продукт и контур выбраны на странице, берём их, а не поле строки.
+        const envStr =
+          fe ||
+          (eid != null && String(eid).trim() !== '' ? String(eid).trim() : '');
+        const prodStr =
+          fp ||
+          (pid != null && String(pid).trim() !== '' ? String(pid).trim() : '');
+        const q = {};
+        if (envStr) q.env = envStr;
+        if (prodStr) q.product = prodStr;
+        Alpine.store('nav').goResource(typ, id, null, null, Object.keys(q).length ? q : undefined);
+        return;
+      }
+      Alpine.store('nav').goResource(typ, id);
     },
   };
 }
@@ -1074,8 +1219,8 @@ function pageServices() {
    Resource Detail (replaces service-detail)
    ========================================================= */
 function pageResourceDetail() {
-  const today = new Date().toISOString().slice(0, 10);
-  const ago30 = daysAgo(30).slice(0, 10);
+  const today = utcCalendarIsoDateDaysOffset(0);
+  const ago30 = utcCalendarIsoDateDaysOffset(-30);
   const type0 = Alpine.store('nav').resourceType;
   const navF = Alpine.store('nav').fromDate;
   const navT = Alpine.store('nav').toDate;
@@ -1084,7 +1229,9 @@ function pageResourceDetail() {
   return {
     service: null, // keep name for template reuse
     products: [], envs: [],
-    charts: [],
+    chartGroups: [],
+    /** Плоский список рядов метрик (для справки «Метрики за период»). */
+    chartSeries: [],
     recommendations: [],
     /** Порядок сработавших правил из снэпшота БД (левая колонка); пусто — смотрим recommendations. */
     triggeredRules: [],
@@ -1279,7 +1426,8 @@ function pageResourceDetail() {
       this.reloading = true;
       this._instances.forEach(c => c.destroy());
       this._instances = [];
-      this.charts = [];
+      this.chartGroups = [];
+      this.chartSeries = [];
       try {
         this.sizingRow = null;
         const type = Alpine.store('nav').resourceType;
@@ -1414,6 +1562,17 @@ function pageResourceDetail() {
       this.metricContext = {};
       if (!type || rid == null) return;
       if (type !== 'vm' && type !== 'okd' && !(type === 'container' && this._useResourceDetailSnapshot())) return;
+      // Дашборд читает последний снэпшот (без точного окна). Раньше карточка всегда слала «30 дней» с
+      // локальным календарём → другие from_ts/to_ts в UTC, чем у воркера → не находился analysis_run,
+      // гонка «READY без строки в resource_analysis_snapshot» или расхождение с дашбордом.
+      const navQ = Alpine.store('nav')?.query || {};
+      const explicitPeriodInUrl =
+        navQ.from &&
+        navQ.to &&
+        String(navQ.from).trim() !== '' &&
+        String(navQ.to).trim() !== '';
+      const containerPreferLatestSnapshot =
+        type === 'container' && this._useResourceDetailSnapshot() && !explicitPeriodInUrl;
       try {
         const q = { infra_type: type === 'container' ? String(this.service?.infra_type || '').toLowerCase() : type };
         if (type === 'vm') q.virtual_machine_id = Number(rid);
@@ -1424,7 +1583,7 @@ function pageResourceDetail() {
           q.environment_id = this.service.environment_id;
           if (this._collectTargetId) q.collect_target_id = this._collectTargetId;
         }
-        if (this.fromDate && this.toDate) {
+        if (this.fromDate && this.toDate && !containerPreferLatestSnapshot) {
           q.from_ts = this.fromDate + 'T00:00:00';
           q.to_ts = this.toDate + 'T23:59:59';
         }
@@ -1440,10 +1599,15 @@ function pageResourceDetail() {
         if (r?.analysis_from_ts && r?.analysis_to_ts) {
           this.snapshotAnchorFrom = String(r.analysis_from_ts).slice(0, 10);
           this.snapshotAnchorTo = String(r.analysis_to_ts).slice(0, 10);
-          const nav = Alpine.store('nav');
-          if (!nav.fromDate || !nav.toDate) {
+          if (containerPreferLatestSnapshot) {
             this.fromDate = this.snapshotAnchorFrom;
             this.toDate = this.snapshotAnchorTo;
+          } else {
+            const nav = Alpine.store('nav');
+            if (!nav.fromDate || !nav.toDate) {
+              this.fromDate = this.snapshotAnchorFrom;
+              this.toDate = this.snapshotAnchorTo;
+            }
           }
         }
         if (String(r?.status || '') === 'READY') {
@@ -2175,7 +2339,8 @@ function pageResourceDetail() {
     async _loadMetrics() {
       const type = Alpine.store('nav').resourceType;
       if ((type === 'vm' || type === 'okd') && (!this.fromDate || !this.toDate)) {
-        this.charts = [];
+        this.chartGroups = [];
+        this.chartSeries = [];
         return;
       }
       const from  = encodeURIComponent(this.fromDate + 'T00:00:00');
@@ -2190,10 +2355,11 @@ function pageResourceDetail() {
           metrics = await get(`/metric/?service_id=${svcId}&from_ts=${from}&to_ts=${to}`);
         }
       } else if (type === 'okd' || type === 'vm') {
-        if (!this._collectTargetId) { this.charts = []; return; }
+        if (!this._collectTargetId) { this.chartGroups = []; this.chartSeries = []; return; }
         metrics = await get(`/metric/?collect_target_id=${this._collectTargetId}&from_ts=${from}&to_ts=${to}`);
       } else {
-        this.charts = [];
+        this.chartGroups = [];
+        this.chartSeries = [];
         return;
       }
 
@@ -2205,7 +2371,7 @@ function pageResourceDetail() {
         byMetric[m.metric_id][day].push({ ts: (m.metric_date || m.ts), value: m.value });
       }
 
-      this.charts = Object.entries(byMetric).map(([metricId, dailyPoints]) => {
+      const seriesList = Object.entries(byMetric).map(([metricId, dailyPoints]) => {
         const catEntry = this._cat.find(c => c.id == metricId);
         const aggregation = catEntry?.aggregation || 'max';
         const daily = {};
@@ -2213,15 +2379,45 @@ function pageResourceDetail() {
           const v = aggregateMetricPointsForDay(pts, aggregation);
           if (v !== null && v !== undefined) daily[day] = v;
         }
+        const code = catEntry?.code || '';
+        const axisKind = metricSeriesAxisKind(code);
+        const chartLabelEff =
+          (catEntry && String(catEntry.chart_label || '').trim()) ||
+          (catEntry?.name && String(catEntry.name).trim()) ||
+          ('Метрика ' + metricId);
         return {
           metricId,
-          code: catEntry?.code || '',
+          code,
           title: catEntry?.name || ('Метрика ' + metricId),
-          description: (catEntry?.description && String(catEntry.description).trim()) ? String(catEntry.description).trim() : '',
-          unit:  displayUnit(catEntry?.unit || '', isMemoryMetricCode(catEntry?.code || '')),
+          chartLabel: chartLabelEff,
+          description: (catEntry?.description && String(catEntry.description).trim())
+            ? String(catEntry.description).trim()
+            : '',
+          unit: displayUnit(catEntry?.unit || '', isMemoryMetricCode(code)),
           aggregation,
           metricCoeff: parseMetricCoeff(catEntry?.metric_coeff),
           daily,
+          axisKind,
+        };
+      });
+
+      this.chartSeries = seriesList;
+      const labelToSeries = new Map();
+      for (const s of seriesList) {
+        const key = s.chartLabel;
+        if (!labelToSeries.has(key)) labelToSeries.set(key, []);
+        labelToSeries.get(key).push(s);
+      }
+      const sortedLabels = [...labelToSeries.keys()].sort((a, b) =>
+        String(a).localeCompare(String(b), 'ru', { sensitivity: 'base' }),
+      );
+      this.chartGroups = sortedLabels.map((chartLabel, gi) => {
+        const series = labelToSeries.get(chartLabel) || [];
+        return {
+          id: chartGroupDomId(chartLabel, gi),
+          chartLabel,
+          series,
+          infoTipBody: buildChartGroupInfoBody(series),
         };
       });
 
@@ -2230,7 +2426,7 @@ function pageResourceDetail() {
 
     _recomputeAllMetricStats() {
       const stats = [];
-      for (const ch of this.charts || []) {
+      for (const ch of this.chartSeries || []) {
         const vals = Object.entries(ch.daily || {})
           .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
           .map(([, v]) => (typeof v === 'number' ? v : Number(v)))
@@ -2242,11 +2438,20 @@ function pageResourceDetail() {
         const last = vals[vals.length - 1];
 
         const fmt = (raw) => {
+          if (ch.axisKind === 'cpu') return this.fmtCardSizing(raw, 'cpu');
+          if (ch.axisKind === 'ram' || ch.axisKind === 'storage') {
+            const g = rawToGiB(raw, ch.metricCoeff);
+            if (!Number.isFinite(g)) return '—';
+            return this.fmtCardSizing(g, ch.axisKind === 'storage' ? 'hdd' : 'ram');
+          }
           const isMem = isMemoryMetric(ch);
           const v = isMem ? toDisplayMemory(raw, ch.metricCoeff) : raw;
           return Number(v).toFixed(4);
         };
-        const unit = ch.unit ? ` ${ch.unit}` : '';
+        let unit = '';
+        if (ch.axisKind === 'cpu') unit = ' ядра';
+        else if (ch.axisKind === 'ram' || ch.axisKind === 'storage') unit = ' GiB';
+        else if (ch.unit) unit = ` ${ch.unit}`;
 
         const agg = String(ch.aggregation || 'max').toLowerCase();
         let effective = max;
@@ -2323,6 +2528,57 @@ function pageResourceDetail() {
       } catch (e) { console.error('analyze error', e); }
     },
 
+    /** Число на графике: те же единицы, что в правой колонке sizing (ядра / GiB). */
+    _chartDisplayNumber(s, raw) {
+      if (raw == null || raw === undefined) return null;
+      const k = s.axisKind;
+      if (k === 'cpu') {
+        const n = Number(raw);
+        return Number.isFinite(n) ? +Number(n).toFixed(6) : null;
+      }
+      if (k === 'ram' || k === 'storage') {
+        const g = rawToGiB(raw, s.metricCoeff);
+        return Number.isFinite(g) ? +Number(g).toFixed(6) : null;
+      }
+      if (isMemoryMetric(s)) {
+        const v = toDisplayMemory(raw, s.metricCoeff);
+        return Number.isFinite(Number(v)) ? +Number(v).toFixed(6) : null;
+      }
+      const n = Number(raw);
+      return Number.isFinite(n) ? +Number(n).toFixed(6) : null;
+    },
+
+    _formatChartTooltipValue(s, displayY) {
+      const y = Number(displayY);
+      if (!Number.isFinite(y)) return '—';
+      if (s.axisKind === 'cpu') return `${this.fmtCardSizing(y, 'cpu')} ядра`;
+      if (s.axisKind === 'ram') return `${this.fmtCardSizing(y, 'ram')} GiB`;
+      if (s.axisKind === 'storage') return `${this.fmtCardSizing(y, 'hdd')} GiB`;
+      if (s.unit) return `${Number(y).toFixed(4)} ${s.unit}`;
+      return String(y);
+    },
+
+    _formatChartYTick(series, v) {
+      if (!series || !series.length) return String(v);
+      const k0 = series[0].axisKind;
+      const uniform = series.every(s => s.axisKind === k0);
+      if (uniform && k0 === 'cpu') return this.fmtCardSizing(v, 'cpu');
+      if (uniform && k0 === 'ram') return this.fmtCardSizing(v, 'ram');
+      if (uniform && k0 === 'storage') return this.fmtCardSizing(v, 'hdd');
+      return Number(v).toFixed(2);
+    },
+
+    /** Подпись оси Y, если все ряды одного типа. */
+    _chartYAxisTitle(series) {
+      if (!series || !series.length) return '';
+      const k0 = series[0].axisKind;
+      if (!series.every(s => s.axisKind === k0)) return '';
+      if (k0 === 'cpu') return 'Ядра';
+      if (k0 === 'ram') return 'GiB (RAM)';
+      if (k0 === 'storage') return `GiB (${this.diskLabel()})`;
+      return '';
+    },
+
     _buildCharts() {
       const from = new Date(this.fromDate);
       const to   = new Date(this.toDate);
@@ -2334,32 +2590,106 @@ function pageResourceDetail() {
       this._instances.forEach(c => c.destroy());
       this._instances = [];
 
+      const vm = this;
       const CHART_COLORS = ['#1976d2', '#e53935', '#43a047', '#fb8c00', '#8e24aa', '#0097a7'];
-      for (const [idx, ch] of this.charts.entries()) {
-        const canvas = document.getElementById('sc-' + ch.metricId);
+
+      for (const g of this.chartGroups || []) {
+        const canvas = document.getElementById('sc-' + g.id);
         if (!canvas) continue;
-        const color = CHART_COLORS[idx % CHART_COLORS.length];
-        const isMem = isMemoryMetric(ch);
-        const data  = days.map(d =>
-          ch.daily[d] != null && ch.daily[d] !== undefined
-            ? +Number(isMem ? toDisplayMemory(ch.daily[d], ch.metricCoeff) : ch.daily[d]).toFixed(4)
-            : null);
+        const series = g.series || [];
+        const yTitle = this._chartYAxisTitle(series);
+        // Chart.js: callback(value, index, ticks) — первый аргумент это число тика, не объект контекста.
+        const tickCallback = (value) => vm._formatChartYTick(series, value);
+
+        const datasets = series.map((ch, dsi) => {
+          const color = CHART_COLORS[dsi % CHART_COLORS.length];
+          const parts = [ch.title];
+          if (ch.axisKind === 'cpu') parts.push('(ядра)');
+          else if (ch.axisKind === 'ram' || ch.axisKind === 'storage') parts.push('(GiB)');
+          else if (ch.unit) parts.push(`(${ch.unit})`);
+          const data = days.map(d => {
+            const raw = ch.daily[d];
+            if (raw == null || raw === undefined) return null;
+            return vm._chartDisplayNumber(ch, raw);
+          });
+          return {
+            label: parts.join(' '),
+            data,
+            borderColor: color,
+            backgroundColor: 'transparent',
+            borderWidth: 2,
+            tension: 0.28,
+            fill: false,
+            spanGaps: true,
+            pointRadius: 0,
+            pointHoverRadius: 5,
+            pointHoverBackgroundColor: color,
+            pointHoverBorderColor: '#fff',
+            pointHoverBorderWidth: 2,
+          };
+        });
+
+        let yDataMax = 0;
+        for (const ds of datasets) {
+          for (const v of ds.data) {
+            if (v != null && Number.isFinite(Number(v))) {
+              const n = Number(v);
+              if (n > yDataMax) yDataMax = n;
+            }
+          }
+        }
+        const yScaleMax = yDataMax > 0 ? yDataMax * 1.2 : undefined;
+
+        const legendOn = series.length > 1;
         this._instances.push(new Chart(canvas, {
           type: 'line',
-          data: {
-            labels: days,
-            datasets: [{
-              label: ch.unit ? `${ch.title} (${ch.unit})` : ch.title,
-              data,
-              borderColor: color,
-              backgroundColor: color + '22',
-              tension: 0.3, fill: true, spanGaps: true, pointRadius: 2,
-            }],
-          },
+          data: { labels: days, datasets },
           options: {
             responsive: true, maintainAspectRatio: true,
-            plugins: { legend: { display: false } },
-            scales: { y: { beginAtZero: false } },
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+              legend: {
+                display: legendOn,
+                position: 'bottom',
+                align: 'center',
+                labels: {
+                  color: '#475569',
+                  font: { size: 11, weight: '500', family: 'system-ui, Segoe UI, sans-serif' },
+                  padding: 16,
+                  usePointStyle: true,
+                  pointStyle: 'line',
+                  boxWidth: 40,
+                  boxHeight: 2,
+                },
+              },
+              tooltip: {
+                callbacks: {
+                  label(ctx) {
+                    const dsi = ctx.datasetIndex;
+                    const s = series[dsi];
+                    const y = ctx.parsed.y;
+                    return `${ctx.dataset.label}: ${vm._formatChartTooltipValue(s, y)}`;
+                  },
+                },
+              },
+            },
+            scales: {
+              x: {
+                offset: true,
+                border: { display: false },
+                grid: { color: 'rgba(148, 163, 184, 0.28)' },
+                ticks: { color: '#64748b', maxRotation: 0, autoSkip: true, maxTicksLimit: 14 },
+              },
+              y: {
+                beginAtZero: true,
+                min: 0,
+                max: yScaleMax,
+                border: { display: false },
+                grid: { color: 'rgba(148, 163, 184, 0.22)' },
+                title: yTitle ? { display: true, text: yTitle, color: '#64748b', font: { size: 11, weight: '600' } } : { display: false },
+                ticks: { color: '#64748b', callback: tickCallback },
+              },
+            },
           },
         }));
       }
@@ -2386,8 +2716,8 @@ function pageResourceDetail() {
    Keycloak
    ========================================================= */
 function pageKeycloak() {
-  const today = new Date().toISOString().slice(0, 10);
-  const ago30 = daysAgo(30).slice(0, 10);
+  const today = utcCalendarIsoDateDaysOffset(0);
+  const ago30 = utcCalendarIsoDateDaysOffset(-30);
   return {
     fromDate:      ago30,
     toDate:        today,
@@ -5401,4 +5731,14 @@ function daysAgo(n) {
   const d = new Date();
   d.setDate(d.getDate() - n);
   return d.toISOString();
+}
+
+/**
+ * Дата по календарю UTC (только yyyy-MM-dd), сдвиг на N суток.
+ * Совпадает с окном {@code AnalysisWindowDefaults} на бэкенде; не смешивает локальный календарь с UTC.
+ */
+function utcCalendarIsoDateDaysOffset(deltaDays) {
+  const now = new Date();
+  const ms = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + deltaDays);
+  return new Date(ms).toISOString().slice(0, 10);
 }

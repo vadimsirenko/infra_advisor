@@ -108,6 +108,7 @@ public class MetricCatalogWebController {
         m.setHandlerType(b.handlerType().trim());
         m.setDefaultRequestTemplate(b.defaultRequestTemplate());
         m.setMetricCoeff(InfraDtos.metricCoeffForCreate(b.metricCoeff()));
+        m.setChartLabel(normalizeChartLabelNullable(b.chartLabel()));
         return m;
     }
 
@@ -127,6 +128,15 @@ public class MetricCatalogWebController {
         if (b.metricCoeff() != null) {
             ex.setMetricCoeff(InfraDtos.requireMetricCoeffAtLeastOne(b.metricCoeff()));
         }
+        ex.setChartLabel(normalizeChartLabelNullable(b.chartLabel()));
+    }
+
+    private static String normalizeChartLabelNullable(String s) {
+        if (s == null) {
+            return null;
+        }
+        String t = s.trim();
+        return t.isEmpty() ? null : t;
     }
 }
 

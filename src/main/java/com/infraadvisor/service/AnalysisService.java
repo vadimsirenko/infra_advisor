@@ -753,6 +753,7 @@ public class AnalysisService {
 
         List<String> serviceInfras = List.of(InfraTypeCodes.OKD_CONTAINER, InfraTypeCodes.DOCKER, InfraTypeCodes.KEYCLOAK);
         List<String> selectedService = serviceInfras.stream().filter(effectiveInfra::contains).toList();
+        List<MonitoredService> rmLinkedServices = List.of();
         if (!selectedService.isEmpty()) {
             String cat =
                     selectedService.size() == 1
@@ -762,6 +763,7 @@ public class AnalysisService {
                 cat = InfraTypeCodes.OKD_CONTAINER;
             }
             List<MonitoredService> services = monitoredServiceRepository.findLinkedViaOkdPec(pid, eid, cat);
+            rmLinkedServices = services;
             if (!services.isEmpty()) {
                 List<Integer> serviceIds = services.stream().map(MonitoredService::getId).toList();
                 Map<Integer, PecContext> pecByServiceId = contextBatchLoader.loadPecContextBatch(serviceIds);
@@ -915,6 +917,11 @@ public class AnalysisService {
             }
         }
 
+        if (!onlyWithRecommendations) {
+            enrichResourceManagementWithMissingRows(
+                    acc, effectiveInfra, pid, eid, products, selectedService, rmLinkedServices);
+        }
+
         List<ScoredSizingRow> filtered =
                 onlyWithRecommendations
                         ? acc.stream().filter(s -> s.hasRecommendations()).toList()
@@ -924,6 +931,140 @@ public class AnalysisService {
                 Comparator.comparing((ScoredSizingRow s) -> !s.hasRecommendations())
                         .thenComparing(ScoredSizingRow::loadScore, Comparator.reverseOrder()));
         return filtered.stream().map(ScoredSizingRow::row).toList();
+    }
+
+    /**
+     * Режим «все объекты»: добавляем VM/OKD/контейнеры из справочников по фильтрам, для которых ещё нет строки
+     * снапшота (нули в сайзинге — снапшот можно дождаться отдельно).
+     */
+    private void enrichResourceManagementWithMissingRows(
+            List<ScoredSizingRow> acc,
+            Set<String> effectiveInfra,
+            Integer pid,
+            Integer eid,
+            Map<Integer, Application> products,
+            List<String> selectedService,
+            List<MonitoredService> rmLinkedServices) {
+        Set<String> seen = resourceManagementRowKeys(acc);
+        if (effectiveInfra.contains(InfraTypeCodes.VM)) {
+            for (VirtualMachineEntityRepository.VmListRow v : virtualMachineEntityRepository.listForFilters(pid, eid)) {
+                String key = "vm:" + v.getId();
+                if (seen.contains(key)) {
+                    continue;
+                }
+                Application app = products.get(v.getProductId());
+                String pc = app != null ? app.getCode() : String.valueOf(v.getProductId());
+                String pn = app != null ? app.getName() : "—";
+                ResourceSizingRow row =
+                        ResourceSizingCalculator.virtualMachine(
+                                Map.of(),
+                                List.of(),
+                                pc,
+                                pn,
+                                v.getEnvironmentId(),
+                                vmListRowTitle(v),
+                                v.getId());
+                acc.add(new ScoredSizingRow(row, 0.0, false));
+                seen.add(key);
+            }
+        }
+        if (effectiveInfra.contains(InfraTypeCodes.OKD)) {
+            for (OkdEntityRepository.OkdListRow o : okdEntityRepository.listForFilters(pid, eid)) {
+                String key = "okd:" + o.getId();
+                if (seen.contains(key)) {
+                    continue;
+                }
+                Application app = products.get(o.getProductId());
+                String pc = app != null ? app.getCode() : String.valueOf(o.getProductId());
+                String pn = app != null ? app.getName() : "—";
+                String ns = o.getNamespace() != null ? o.getNamespace() : "—";
+                ResourceSizingRow row =
+                        ResourceSizingCalculator.okdNamespace(
+                                Map.of(), List.of(), pc, pn, o.getEnvironmentId(), ns, o.getId());
+                acc.add(new ScoredSizingRow(row, 0.0, false));
+                seen.add(key);
+            }
+        }
+        if (!selectedService.isEmpty() && rmLinkedServices != null && !rmLinkedServices.isEmpty()) {
+            Set<String> loweredSelected =
+                    selectedService.stream().map(s -> s.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+            List<Integer> serviceIds = rmLinkedServices.stream().map(MonitoredService::getId).toList();
+            Map<Integer, PecContext> pecByServiceId = contextBatchLoader.loadPecContextBatch(serviceIds);
+            Map<Integer, String> inferredInfraByServiceId = contextBatchLoader.inferInfraTypeBatch(serviceIds);
+            for (MonitoredService svc : rmLinkedServices) {
+                PecContext pec =
+                        pid != null && eid != null
+                                ? new PecContext(pid, eid)
+                                : pecByServiceId.getOrDefault(svc.getId(), new PecContext(null, null));
+                String svcInfra = resolveServiceInfra(null, inferredInfraByServiceId.get(svc.getId()));
+                if (svcInfra == null || !effectiveInfra.contains(svcInfra.toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                if (!loweredSelected.contains(svcInfra.toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                String key = "container:" + svc.getId();
+                if (seen.contains(key)) {
+                    continue;
+                }
+                Integer ctId =
+                        pec.productId() != null && pec.environmentId() != null
+                                ? contextBatchLoader.resolveOkdContainerCollectTargetId(
+                                        svc.getId(), pec.productId(), pec.environmentId())
+                                : null;
+                if (ctId == null) {
+                    continue;
+                }
+                Integer prodId = pec.productId() != null ? pec.productId() : svc.getProductId();
+                Application app = prodId != null ? products.get(prodId) : null;
+                String pc = app != null ? app.getCode() : (prodId != null ? String.valueOf(prodId) : "?");
+                String pn = app != null ? app.getName() : "—";
+                Integer envId = pec.environmentId();
+                String resourceName =
+                        svc.getName() != null && !svc.getName().isBlank()
+                                ? svc.getName()
+                                : (svc.getCode() != null ? svc.getCode() : "—");
+                ResourceSizingRow row =
+                        ResourceSizingCalculator.okdContainer(
+                                Map.of(),
+                                List.of(),
+                                pc,
+                                pn,
+                                envId,
+                                containerResourceTypeLabel(
+                                        svcInfra != null ? svcInfra : InfraTypeCodes.OKD_CONTAINER),
+                                resourceName,
+                                svc.getId());
+                acc.add(new ScoredSizingRow(row, 0.0, false));
+                seen.add(key);
+            }
+        }
+    }
+
+    private static Set<String> resourceManagementRowKeys(List<ScoredSizingRow> acc) {
+        Set<String> out = new HashSet<>();
+        for (ScoredSizingRow x : acc) {
+            ResourceSizingRow r = x.row();
+            if (r == null) {
+                continue;
+            }
+            String t = r.resourceCardType();
+            Integer id = r.resourceCardId();
+            if (t == null || id == null) {
+                continue;
+            }
+            out.add(t.toLowerCase(Locale.ROOT) + ":" + id);
+        }
+        return out;
+    }
+
+    private static String vmListRowTitle(VirtualMachineEntityRepository.VmListRow v) {
+        String hn = v.getHostName() != null ? v.getHostName().trim() : "";
+        if (!hn.isEmpty()) {
+            return hn;
+        }
+        String ip = v.getIp() != null ? v.getIp().trim() : "";
+        return ip.isEmpty() ? "VM" : ip;
     }
 
     private record ScoredSizingRow(ResourceSizingRow row, double loadScore, boolean hasRecommendations) {}

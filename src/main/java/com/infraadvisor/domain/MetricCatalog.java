@@ -53,6 +53,13 @@ public class MetricCatalog {
     @Column(name = "metric_coeff", nullable = false)
     private Integer metricCoeff = 1;
 
+    /**
+     * Подпись группы на карточке ресурса: метрики с одинаковым значением попадают на один график.
+     * {@code null} или пусто — в API и UI используется {@link #name}.
+     */
+    @Column(name = "chart_label")
+    private String chartLabel;
+
     public Integer getId() {
         return id;
     }
@@ -131,5 +138,13 @@ public class MetricCatalog {
 
     public void setMetricCoeff(Integer metricCoeff) {
         this.metricCoeff = metricCoeff;
+    }
+
+    public String getChartLabel() {
+        return chartLabel;
+    }
+
+    public void setChartLabel(String chartLabel) {
+        this.chartLabel = chartLabel;
     }
 }

@@ -217,7 +217,7 @@
               <div class="svc-card svc-card--clickable"
                    :class="(r.has_issues ? 'svc-card--issues' : 'svc-card--ok') + ' ' + ('svc-card--t-' + String(r.infra_type || 'unknown').toLowerCase())"
                    @click="r.kind==='container'
-                      ? $store.nav.goResource('container', r.service_id)
+                      ? $store.nav.goResource('container', r.service_id, null, null, { env: (r.environment_id ?? ''), product: (r.product_id ?? '') })
                       : $store.nav.goResource(r.resource_type, r.resource_id)"
                    title="Открыть карточку ресурса">
 
@@ -289,7 +289,7 @@
                       <div class="rec-body">
                         <div class="rec-status"
                              :style="'color:'+statusInfo(rec.result_status).color"
-                             x-text="statusInfo(rec.result_status).label"></div>
+                             x-text="dashboardRecStatusLabel(rec, r)"></div>
                         <div x-show="rec.methodology_code || rec.rule_name"
                              style="margin-top:2px;font-size:12px;color:#64748b">
                           <code x-text="rec.methodology_code || rec.rule_name"></code>
@@ -663,10 +663,10 @@
                   </div>
                   <!-- Быстрые периоды -->
                   <div class="filter-group filter-group--btn" style="flex-direction:row;align-items:flex-end;gap:6px">
-                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(7).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">7д</button>
-                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(30).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">30д</button>
-                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(90).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">90д</button>
-                    <button class="btn btn-sm" @mousedown.prevent="fromDate=daysAgo(365).slice(0,10); toDate=new Date().toISOString().slice(0,10); reload()">1год</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=utcCalendarIsoDateDaysOffset(-7); toDate=utcCalendarIsoDateDaysOffset(0); reload()">7д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=utcCalendarIsoDateDaysOffset(-30); toDate=utcCalendarIsoDateDaysOffset(0); reload()">30д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=utcCalendarIsoDateDaysOffset(-90); toDate=utcCalendarIsoDateDaysOffset(0); reload()">90д</button>
+                    <button class="btn btn-sm" @mousedown.prevent="fromDate=utcCalendarIsoDateDaysOffset(-365); toDate=utcCalendarIsoDateDaysOffset(0); reload()">1год</button>
                   </div>
                 </div>
               </div>
@@ -877,24 +877,25 @@
               <!-- Графики метрик -->
               <div x-show="reloading" style="text-align:center;padding:24px;color:#94a3b8">Загрузка графиков…</div>
 
-              <div x-show="!reloading && charts.length === 0" class="empty-state">
+              <div x-show="!reloading && chartGroups.length === 0" class="empty-state">
                 Нет метрик за выбранный период
               </div>
 
-              <div x-show="!reloading && charts.length > 0">
+              <div x-show="!reloading && chartGroups.length > 0">
                 <div class="svc-charts-title">Метрики</div>
                 <div class="charts-grid">
-                  <template x-for="c in charts" :key="c.metricId">
+                  <template x-for="g in chartGroups" :key="g.id">
                     <div class="card chart-card">
                       <div class="card-title chart-card__title">
-                        <span x-text="c.title"></span>
-                        <span x-show="c.unit" class="svc-metric-unit" x-text="c.unit"></span>
-                        <span x-show="c.description" class="metric-info" tabindex="0" role="note" aria-label="Описание метрики">
+                        <span x-text="g.chartLabel"></span>
+                        <span x-show="g.infoTipBody" class="metric-info" tabindex="0" role="note" aria-label="Состав группы метрик">
                           <span class="metric-info__icon">i</span>
-                          <span class="metric-info__tip" x-text="c.description"></span>
+                          <div class="metric-info__tip metric-info__tip--card" role="tooltip">
+                            <div class="metric-info__tip-body" x-text="g.infoTipBody"></div>
+                          </div>
                         </span>
                       </div>
-                      <canvas :id="'sc-'+c.metricId" style="max-height:200px"></canvas>
+                      <canvas :id="'sc-'+g.id" style="max-height:200px"></canvas>
                     </div>
                   </template>
                 </div>
@@ -3063,7 +3064,9 @@
               <table class="data-table catalog-table">
                 <thead><tr>
                   <th style="width:28px"></th>
-                  <th>Код</th><th>Название</th><th>Инфра</th><th>Единица</th>
+                  <th>Код</th><th>Название</th>
+                  <th title="Подпись группы на карточке ресурса: одинаковое значение — один график. Пусто — как название.">Диаграмма</th>
+                  <th>Инфра</th><th>Единица</th>
                   <th title="Целое ≥ 1. Делитель сырого значения этой метрики в UI и в формулах; число задаётся в каталоге (например 1024² для байт → МиБ)">Коэф. метрики</th>
                   <th>Агрегация</th><th>Обработчик</th><th>Описание</th><th class="catalog-th-actions"></th>
                 </tr></thead>
@@ -3074,6 +3077,10 @@
                       <input class="cf-input" x-model="form.code" placeholder="CPU_USAGE">
                     </td>
                     <td><input class="cf-input" x-model="form.name" placeholder="Название"></td>
+                    <td>
+                      <input class="cf-input" x-model="form.chart_label" placeholder="Как название, если пусто"
+                             title="Группа графика на карточке ресурса">
+                    </td>
                     <td>
                       <select class="cf-select" x-model="form.infra_type">
                         <option value="okd">okd (namespace)</option>
@@ -3106,7 +3113,7 @@
                     </td>
                   </tr>
                   <tr x-show="editingId==='new'" class="catalog-tags-edit-row row-edit">
-                    <td colspan="10" class="panel-edit-surface">
+                    <td colspan="11" class="panel-edit-surface">
                       <div class="seedbox seedbox--table-full">
                         <template x-for="t in (form.tags || [])" :key="'cat-new-tag-'+t">
                           <span class="seed seed--tag">
@@ -3153,6 +3160,11 @@
                       <td>
                         <span x-show="editingId !== m.id" x-text="m.name"></span>
                         <input class="cf-input" x-show="editingId === m.id" x-model="form.name">
+                      </td>
+                      <td>
+                        <span x-show="editingId !== m.id" x-text="m.chart_label"></span>
+                        <input class="cf-input" x-show="editingId === m.id" x-model="form.chart_label"
+                               placeholder="Как название" title="Группа графика на карточке ресурса">
                       </td>
                       <td x-bind:rowspan="(editingId !== m.id && m.tags && m.tags.length) ? 2 : 1">
                         <span class="badge-infra" x-show="editingId !== m.id" x-text="m.infra_type||'—'"></span>
@@ -3205,7 +3217,7 @@
                     </tr>
                     <template x-if="editingId !== m.id && m.tags && m.tags.length">
                       <tr class="tags-view-row">
-                        <td colspan="2" class="tags-view-cell">
+                        <td colspan="10" class="tags-view-cell">
                           <div class="seedline seedline--table-full">
                             <template x-for="t in (m.tags || [])" :key="'mctag-'+m.id+'-'+t">
                               <span class="seed seed--view" x-text="t"></span>
@@ -3216,7 +3228,7 @@
                     </template>
                     <!-- Тэги при редактировании — на всю ширину таблицы -->
                     <tr x-show="editingId === m.id" class="catalog-tags-edit-row row-edit">
-                      <td colspan="10" class="panel-edit-surface">
+                      <td colspan="11" class="panel-edit-surface">
                         <div class="seedbox seedbox--table-full">
                           <template x-for="t in (form.tags || [])" :key="'cat-edit-tag-'+m.id+'-'+t">
                             <span class="seed seed--tag">
@@ -3247,7 +3259,7 @@
 
                     <!-- Панель редактирования шаблона -->
                     <tr x-show="expandedCatalogId === m.id" class="metrics-panel-row">
-                      <td colspan="10" style="padding:0">
+                      <td colspan="11" style="padding:0">
                         <div class="metrics-panel">
                           <div class="metrics-panel-header">
                             <span>Запрос по умолчанию —
