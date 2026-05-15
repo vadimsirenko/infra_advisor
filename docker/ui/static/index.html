@@ -19,7 +19,7 @@
   <!-- Prefer local vendor (docker build), fallback to CDN (local dev w/o node stage) -->
   <script defer src="/vendor/alpine.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js'"></script>
-  <!-- SheetJS (xlsx): выгрузка таблицы «Управление ресурсами» в .xlsx (см. pageResourceManagement.exportExcel).
+  <!-- SheetJS (xlsx): выгрузка «Управление ресурсами» в .xlsx — только выбранный продукт (pageResourceManagement.exportExcel).
        Подключаем локально (docker build кладёт в /vendor), чтобы браузер не блокировал CDN. -->
   <script defer src="/vendor/xlsx.full.min.js"></script>
 </head>
@@ -326,14 +326,22 @@
                   </div>
                 </div>
               </div>
-              <div class="rm-filters-card-head__right">
+              <div class="rm-filters-card-head__right rm-export-actions">
                 <button type="button"
                         class="btn btn-secondary rm-excel-btn rm-excel-btn--header"
                         :disabled="!canExportExcel"
-                        title="Запросить данные с сервера и сохранить в Excel"
+                        :title="exportActionTitle"
                         @mousedown.prevent="exportExcel()">
                   <span class="material-symbols-outlined btn__ico" aria-hidden="true">download</span>
                   Выгрузка в Excel
+                </button>
+                <button type="button"
+                        class="btn btn-secondary rm-excel-btn rm-excel-btn--header"
+                        :disabled="!canExportReport"
+                        :title="exportActionTitle"
+                        @mousedown.prevent="exportReport()">
+                  <span class="material-symbols-outlined btn__ico" aria-hidden="true">description</span>
+                  Отчёт
                 </button>
               </div>
             </div>
@@ -418,10 +426,10 @@
             <div class="app-modal-panel" @click.stop>
               <div class="app-modal-panel__head">
                 <span class="app-modal-panel__icon material-symbols-outlined" aria-hidden="true">table_view</span>
-                <h3 id="rm-export-modal-title" class="app-modal-title">Формирование отчета</h3>
+                <h3 id="rm-export-modal-title" class="app-modal-title" x-text="exportModalTitle"></h3>
               </div>
               <div class="app-modal-panel__body">
-                <p class="app-modal-text">Подождите, данные запрашиваются с сервера…</p>
+                <p class="app-modal-text" x-text="exportProgress || 'Подождите, данные запрашиваются с сервера…'"></p>
                 <div class="app-modal-spinner-wrap">
                   <div class="spinner app-modal-spinner" aria-hidden="true"></div>
                 </div>
@@ -3888,6 +3896,7 @@
   <script src="/vendor/chart.min.js"
           onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'"></script>
   <script src="/vendor/xlsx.full.min.js"></script>
+  <script src="/rm-report.js?v=dev-20260515-rm-report"></script>
   <script src="/api.js?v=dev-20260506-scheduled-appconfirm"></script>
   <script src="/app.js?v=dev-20260506-scheduled-appconfirm"></script>
 </body>

@@ -2317,6 +2317,12 @@ canvas { padding: 12px 16px 8px; display: block; }
 .rm-filters-card-head__right {
   flex: 0 0 auto;
 }
+.rm-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .rm-filters-title-block {
   min-width: 0;
 }

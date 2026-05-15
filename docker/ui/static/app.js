@@ -113,12 +113,225 @@ function buildChartGroupInfoBody(series) {
     .join('\n\n');
 }
 
+/** Минимум знаков после запятой, чтобы соседние тики оси Y не сливались (напр. 1,05 и 1,10). */
+function chartYTickDecimals(ticks) {
+  const vals = (ticks || [])
+    .map((t) => (t != null && typeof t === 'object' && 'value' in t ? Number(t.value) : Number(t)))
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  if (!vals.length) return 0;
+  if (vals.length === 1) {
+    const av = Math.abs(vals[0]);
+    if (av === 0) return 2;
+    if (av >= 100) return 0;
+    if (av >= 10) return 1;
+    if (av >= 1) return 2;
+    return Math.min(6, Math.max(2, Math.ceil(-Math.log10(av)) + 1));
+  }
+  let minStep = Infinity;
+  for (let i = 1; i < vals.length; i++) {
+    const d = Math.abs(vals[i] - vals[i - 1]);
+    if (d > 0 && d < minStep) minStep = d;
+  }
+  if (!Number.isFinite(minStep) || minStep <= 0) return 0;
+  if (minStep >= 1) return 0;
+  return Math.min(8, Math.ceil(-Math.log10(minStep) - 1e-12));
+}
+
+/** Подпись тика оси Y: ru-RU, без группировки тысяч. */
+function formatChartYTickNumber(v, decimals) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const d = Math.max(0, decimals | 0);
+  return n.toLocaleString('ru-RU', {
+    minimumFractionDigits: d > 0 ? d : 0,
+    maximumFractionDigits: d,
+    useGrouping: false,
+  });
+}
+
 /** Стабильный id canvas для группы графиков. */
 function chartGroupDomId(chartLabel, index) {
   const s = String(chartLabel || 'g');
   let h = 0;
   for (let i = 0; i < s.length; i++) h = ((h << 5) - h) + s.charCodeAt(i) | 0;
   return 'cg_' + (h >>> 0).toString(16) + '_' + index;
+}
+
+/** Число для графика: ядра / GiB (общая логика карточки и HTML-отчёта). */
+function chartDisplayNumberForSeries(s, raw) {
+  if (raw == null || raw === undefined) return null;
+  const k = s.axisKind;
+  if (k === 'cpu') {
+    const n = Number(raw);
+    return Number.isFinite(n) ? +Number(n).toFixed(6) : null;
+  }
+  if (k === 'ram' || k === 'storage') {
+    const g = rawToGiB(raw, s.metricCoeff);
+    return Number.isFinite(g) ? +Number(g).toFixed(6) : null;
+  }
+  if (isMemoryMetric(s)) {
+    const v = toDisplayMemory(raw, s.metricCoeff);
+    return Number.isFinite(Number(v)) ? +Number(v).toFixed(6) : null;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? +Number(n).toFixed(6) : null;
+}
+
+/** Сырые метрики → плоский список рядов (как _loadMetrics на карточке). */
+function metricsToChartSeriesList(metrics, catalog) {
+  const byMetric = {};
+  for (const m of metrics || []) {
+    if (!byMetric[m.metric_id]) byMetric[m.metric_id] = {};
+    const day = (m.metric_date || m.ts || '').slice(0, 10);
+    if (!day) continue;
+    if (!byMetric[m.metric_id][day]) byMetric[m.metric_id][day] = [];
+    byMetric[m.metric_id][day].push({ ts: m.metric_date || m.ts, value: m.value });
+  }
+  return Object.entries(byMetric).map(([metricId, dailyPoints]) => {
+    const catEntry = (catalog || []).find((c) => c.id == metricId);
+    const aggregation = catEntry?.aggregation || 'max';
+    const daily = {};
+    for (const [day, pts] of Object.entries(dailyPoints)) {
+      const v = aggregateMetricPointsForDay(pts, aggregation);
+      if (v !== null && v !== undefined) daily[day] = v;
+    }
+    const code = catEntry?.code || '';
+    const chartLabelEff =
+      (catEntry && String(catEntry.chart_label || '').trim()) ||
+      (catEntry?.name && String(catEntry.name).trim()) ||
+      ('Метрика ' + metricId);
+    return {
+      metricId,
+      code,
+      title: catEntry?.name || ('Метрика ' + metricId),
+      chartLabel: chartLabelEff,
+      unit: displayUnit(catEntry?.unit || '', isMemoryMetricCode(code)),
+      aggregation,
+      metricCoeff: parseMetricCoeff(catEntry?.metric_coeff),
+      daily,
+      axisKind: metricSeriesAxisKind(code),
+    };
+  });
+}
+
+function chartYAxisTitleForReportSeries(series) {
+  if (!series || !series.length) return '';
+  const k0 = series[0].axisKind;
+  if (!series.every((s) => s.axisKind === k0)) return '';
+  if (k0 === 'cpu') return 'Ядра';
+  if (k0 === 'ram') return 'GiB (RAM)';
+  if (k0 === 'storage') return 'GiB (Диск)';
+  if (k0 === 'other') {
+    const units = [...new Set(series.map((s) => String(s.unit || '').trim()).filter(Boolean))];
+    if (units.length === 1) return units[0];
+  }
+  return '';
+}
+
+const REPORT_CHART_COLORS = ['#1976d2', '#e53935', '#43a047', '#fb8c00', '#8e24aa', '#0097a7'];
+
+/** Группы графиков для HTML-отчёта: готовые labels/datasets для Chart.js. */
+function serializeChartGroupsForReport(seriesList, fromDate, toDate) {
+  if (!fromDate || !toDate) return [];
+  const from = new Date(fromDate);
+  const to = new Date(toDate);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return [];
+  const days = [];
+  for (let d = new Date(from); d <= to; d.setDate(d.getDate() + 1)) {
+    days.push(d.toISOString().slice(0, 10));
+  }
+  const labelToSeries = new Map();
+  for (const s of seriesList || []) {
+    const key = s.chartLabel;
+    if (!labelToSeries.has(key)) labelToSeries.set(key, []);
+    labelToSeries.get(key).push(s);
+  }
+  const sortedLabels = [...labelToSeries.keys()].sort((a, b) =>
+    String(a).localeCompare(String(b), 'ru', { sensitivity: 'base' }),
+  );
+  return sortedLabels.map((chartLabel, gi) => {
+    const series = labelToSeries.get(chartLabel) || [];
+    const datasets = series.map((ch, dsi) => {
+      const color = REPORT_CHART_COLORS[dsi % REPORT_CHART_COLORS.length];
+      const data = days.map((day) => {
+        const raw = ch.daily[day];
+        if (raw == null || raw === undefined) return null;
+        return chartDisplayNumberForSeries(ch, raw);
+      });
+      return {
+        label: ch.title,
+        data,
+        borderColor: color,
+        axisKind: ch.axisKind,
+        unit: ch.unit || '',
+      };
+    });
+    let yScaleMax;
+    let yDataMax = 0;
+    for (const ds of datasets) {
+      for (const v of ds.data) {
+        if (v != null && Number.isFinite(Number(v)) && Number(v) > yDataMax) yDataMax = Number(v);
+      }
+    }
+    if (yDataMax > 0) yScaleMax = yDataMax * 1.2;
+    return {
+      id: chartGroupDomId(chartLabel, gi),
+      chartLabel,
+      yAxisTitle: chartYAxisTitleForReportSeries(series),
+      labels: days,
+      datasets: datasets.map(({ label, data, borderColor }) => ({ label, data, borderColor })),
+      seriesMeta: datasets.map(({ axisKind, unit }) => ({ axisKind, unit })),
+      yScaleMax,
+    };
+  });
+}
+
+/** Одна строка рекомендации для отчёта: «код — текст», без дублирования кода в description. */
+function formatRecommendationReportLine(r) {
+  const code = String(r?.methodology_code || r?.methodologyCode || r?.rule_name || r?.ruleName || '').trim();
+  const desc = String(r?.description || '').trim();
+  if (!desc && !code) return '';
+  if (!code) return desc;
+  if (!desc) return code;
+  const dl = desc.toLowerCase();
+  const cl = code.toLowerCase();
+  if (dl === cl || dl.startsWith(cl + ' —') || dl.startsWith(cl + ' -')) return desc;
+  return `${code} — ${desc}`;
+}
+
+function recommendationsLinesFromSnapshot(snap) {
+  const tr = snap?.triggered_rules != null ? snap.triggered_rules : snap?.triggeredRules;
+  const recs = Array.isArray(tr) && tr.length
+    ? tr.map((x) => (x.recommendation != null ? x.recommendation : x))
+    : (snap?.recommendations || []);
+  return (recs || []).map(formatRecommendationReportLine).filter(Boolean);
+}
+
+function buildRmReportRowId(row) {
+  const t = String(row?.resource_card_type || 'x').toLowerCase();
+  const id = row?.resource_card_id ?? '0';
+  const eid = row?.environment_id ?? row?.environmentId ?? '0';
+  return `${t}_${id}_${eid}`;
+}
+
+/** Параллельная обработка с ограничением concurrency. */
+async function mapPool(items, limit, fn, onProgress) {
+  const list = items || [];
+  const results = new Array(list.length);
+  let idx = 0;
+  let done = 0;
+  async function worker() {
+    while (idx < list.length) {
+      const i = idx++;
+      results[i] = await fn(list[i], i);
+      done += 1;
+      if (onProgress) onProgress(done, list.length);
+    }
+  }
+  const n = Math.max(1, Math.min(limit, list.length || 1));
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return results;
 }
 
 /** Несколько записей за одну дату — сводка по политике агрегации метрики (как в каталоге и /analyze). */
@@ -749,6 +962,8 @@ function pageResourceManagement() {
     loaded: false,
     exportModalOpen: false,
     exportLoading: false,
+    exportKind: 'excel',
+    exportProgress: '',
     _exportAbort: null,
 
     get canLoad() {
@@ -757,9 +972,19 @@ function pageResourceManagement() {
     get envEnabled() { return !!this.filterProduct; },
     /** Тип ресурса доступен только после выбора конкретного контура (не «Все контуры»). */
     get infraEnabled() { return !!this.filterEnv; },
-    /** Excel: отдельный запрос к API; недоступен во время построения таблицы или уже идущей выгрузки. */
+    /** Excel / HTML-отчёт: только при выбранном продукте; недоступен во время загрузки или выгрузки. */
     get canExportExcel() {
-      return !this.loading && !this.exportLoading;
+      return !!this.filterProduct && !this.loading && !this.exportLoading;
+    },
+    get canExportReport() {
+      return this.canExportExcel;
+    },
+    get exportActionTitle() {
+      if (!this.filterProduct) return 'Сначала выберите продукт';
+      return 'Выгрузка с учётом фильтров: продукт, контур, тип ресурса, флаг «только с рекомендациями»';
+    },
+    get exportModalTitle() {
+      return this.exportKind === 'report' ? 'Формирование HTML-отчёта' : 'Формирование отчета';
     },
 
     infraSelectedLabel() {
@@ -960,8 +1185,14 @@ function pageResourceManagement() {
         appToast('Не удалось загрузить библиотеку для Excel. Проверьте доступ к сети и обновите страницу.', { variant: 'warn' });
         return;
       }
+      if (!this.filterProduct) {
+        appToast('Сначала выберите продукт', { variant: 'warn' });
+        return;
+      }
       if (this.exportLoading || this.loading) return;
 
+      this.exportKind = 'excel';
+      this.exportProgress = '';
       this.exportModalOpen = true;
       this.exportLoading = true;
       const ac = new AbortController();
@@ -969,12 +1200,7 @@ function pageResourceManagement() {
 
       try {
         const body = this.buildTableRequestBody();
-        // Excel: фильтры UI не используем.
-        // Выгружаем ВСЕ продукты и ВСЕ контуры, только верхнеуровневые ресурсы и только с рекомендациями.
-        body.product_id = null;
-        body.environment_id = null;
-        body.only_with_recommendations = true;
-        body.infra_types = ['vm', 'okd'];
+        this.exportProgress = 'Загрузка данных для Excel…';
         const exportRows =
           (await post('/resource-management/table', body, {
             signal: ac.signal,
@@ -1008,7 +1234,11 @@ function pageResourceManagement() {
         const ws = XLSX.utils.json_to_sheet(data);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Ресурсы');
-        const fname = `infraadvisor-resources_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        const prod = (this.products || []).find((p) => String(p.id) === String(this.filterProduct));
+        const prodSlug = String(prod?.code || prod?.name || this.filterProduct)
+          .replace(/[^\w\u0400-\u04FF.-]+/g, '_')
+          .slice(0, 48) || 'product';
+        const fname = `infraadvisor-resources_${prodSlug}_${new Date().toISOString().slice(0, 10)}.xlsx`;
         XLSX.writeFile(wb, fname);
       } catch (e) {
         if (this._isAbortError(e)) return;
@@ -1016,6 +1246,219 @@ function pageResourceManagement() {
       } finally {
         this.exportLoading = false;
         this.exportModalOpen = false;
+        this.exportProgress = '';
+        this._exportAbort = null;
+      }
+    },
+
+    _envNameForReport(eid, envById) {
+      if (eid == null) return '';
+      const e = envById.get(Number(eid));
+      return e ? (e.name || e.code || String(eid)) : String(eid);
+    },
+
+    _reportFiltersMeta(envById) {
+      const fe = String(this.filterEnv || '').trim();
+      const envLabel = fe
+        ? (this.envs.find((e) => String(e.id) === fe)?.name || fe)
+        : 'все';
+      return {
+        envLabel,
+        infraLabel: this.infraSelectedLabel(),
+        onlyWithRecommendations: !!this.onlyWithRecommendations,
+      };
+    },
+
+    async _fetchReportRowDetail(row, catalog, signal) {
+      const typ = String(row.resource_card_type || '').toLowerCase();
+      const rid = row.resource_card_id;
+      if (!typ || rid == null) {
+        return { status: 'EMPTY', recommendations: [], chartGroups: [] };
+      }
+      const q = { infra_type: typ };
+      if (typ === 'vm') q.virtual_machine_id = Number(rid);
+      if (typ === 'okd') q.okd_id = Number(rid);
+      let collectTargetId = null;
+      try {
+        const qs = Object.entries(q).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&');
+        const ct = await api(`/collect-target/resolve?${qs}`, { signal });
+        collectTargetId = ct?.collect_target_id ?? null;
+      } catch (_) {
+        collectTargetId = null;
+      }
+      let snap = null;
+      try {
+        const snapQs = { ...q };
+        const qs = Object.entries(snapQs).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&');
+        snap = await api(`/resource-detail/snapshot?${qs}`, { signal });
+      } catch (_) {
+        snap = null;
+      }
+      const status = String(snap?.status || 'EMPTY');
+      let recommendations = recommendationsLinesFromSnapshot(snap);
+      let fromDate = '';
+      let toDate = '';
+      if (snap?.analysis_from_ts && snap?.analysis_to_ts) {
+        fromDate = String(snap.analysis_from_ts).slice(0, 10);
+        toDate = String(snap.analysis_to_ts).slice(0, 10);
+      }
+      if (status !== 'READY' && recommendations.length === 0) {
+        try {
+          const body = { infra_type: typ };
+          if (typ === 'okd') body.okd_id = Number(rid);
+          if (typ === 'vm') body.virtual_machine_id = Number(rid);
+          const ar = await post('/analyze-resource', body, { signal });
+          recommendations = (ar?.recommendations || []).map(formatRecommendationReportLine).filter(Boolean);
+        } catch (_) { /* ignore */ }
+      }
+      let chartGroups = [];
+      if (collectTargetId && fromDate && toDate) {
+        try {
+          const from = encodeURIComponent(fromDate + 'T00:00:00');
+          const to = encodeURIComponent(toDate + 'T23:59:59');
+          const metrics = await api(`/metric/?collect_target_id=${collectTargetId}&from_ts=${from}&to_ts=${to}`, { signal });
+          const seriesList = metricsToChartSeriesList(metrics, catalog);
+          chartGroups = serializeChartGroupsForReport(seriesList, fromDate, toDate);
+        } catch (_) {
+          chartGroups = [];
+        }
+      }
+      return { status, recommendations, chartGroups, period: fromDate && toDate ? `${fromDate} — ${toDate}` : '' };
+    },
+
+    async _fetchReportPayload(body, signal, onProgress) {
+      const tableRows = (await post('/resource-management/table', body, {
+        signal,
+        timeoutMs: 600000,
+      })) || [];
+      const okdVmRows = tableRows.filter((r) => {
+        const t = String(r.resource_card_type || '').toLowerCase();
+        return t === 'okd' || t === 'vm';
+      });
+      if (!okdVmRows.length) return null;
+
+      const [catalog, envs] = await Promise.all([
+        api('/metric-catalog/', { signal }),
+        this.envs?.length ? Promise.resolve(this.envs) : api('/environment/', { signal }),
+      ]);
+      const envById = new Map((envs || []).map((e) => [Number(e.id), e]));
+      const prod = (this.products || []).find((p) => String(p.id) === String(this.filterProduct));
+
+      const details = {};
+      const entries = await mapPool(
+        okdVmRows,
+        5,
+        async (row) => {
+          const rowId = buildRmReportRowId(row);
+          const eid = row.environment_id ?? row.environmentId;
+          const envName = this._envNameForReport(eid, envById);
+          const detail = await this._fetchReportRowDetail(row, catalog, signal);
+          details[rowId] = detail;
+          const searchParts = [
+            row.product_code,
+            row.product_name,
+            envName,
+            row.resource_type,
+            row.resource_name,
+          ];
+          return {
+            rowId,
+            row: {
+              ...row,
+              environment_name: envName,
+            },
+            searchText: searchParts.filter(Boolean).join(' '),
+          };
+        },
+        onProgress,
+      );
+
+      const okdEntries = entries.filter((e) => String(e.row.resource_card_type || '').toLowerCase() === 'okd');
+      const vmEntries = entries.filter((e) => String(e.row.resource_card_type || '').toLowerCase() === 'vm');
+
+      return {
+        productName: prod?.name || okdVmRows[0]?.product_name || 'Продукт',
+        productCode: prod?.code || '',
+        meta: {
+          generatedAt: new Date().toLocaleString('ru-RU'),
+          ...this._reportFiltersMeta(envById),
+        },
+        okdEntries,
+        vmEntries,
+        details,
+      };
+    },
+
+    _deliverHtmlReport(html, filename) {
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+    },
+
+    /** HTML-отчёт: те же фильтры, что Excel; только группы OKD и VM. */
+    async exportReport() {
+      if (typeof buildRmReportHtml !== 'function') {
+        appToast('Не загружен модуль отчёта (rm-report.js). Обновите страницу.', { variant: 'warn' });
+        return;
+      }
+      if (!this.filterProduct) {
+        appToast('Сначала выберите продукт', { variant: 'warn' });
+        return;
+      }
+      if (this.exportLoading || this.loading) return;
+
+      this.exportKind = 'report';
+      this.exportProgress = 'Загрузка таблицы…';
+      this.exportModalOpen = true;
+      this.exportLoading = true;
+      const ac = new AbortController();
+      this._exportAbort = ac;
+
+      try {
+        const body = this.buildTableRequestBody();
+        const vm = this;
+        const payload = await this._fetchReportPayload(body, ac.signal, (done, total) => {
+          vm.exportProgress = `Загрузка ресурсов: ${done} из ${total}…`;
+        });
+        if (ac.signal.aborted) return;
+        if (!payload) {
+          appToast('Нет данных OKD/VM для отчёта по выбранным фильтрам.', { variant: 'info' });
+          return;
+        }
+
+        vm.exportProgress = 'Подготовка HTML…';
+        let chartJsInline = null;
+        try {
+          const r = await fetch('/vendor/chart.min.js', { signal: ac.signal });
+          if (r.ok) chartJsInline = await r.text();
+        } catch (_) {
+          chartJsInline = null;
+        }
+        const html = buildRmReportHtml(
+          payload,
+          chartJsInline,
+          'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
+        );
+        const prodSlug = String(payload.productCode || payload.productName || this.filterProduct)
+          .replace(/[^\w\u0400-\u04FF.-]+/g, '_')
+          .slice(0, 48) || 'product';
+        const fname = `infraadvisor-report_${prodSlug}_${new Date().toISOString().slice(0, 10)}.html`;
+        this._deliverHtmlReport(html, fname);
+      } catch (e) {
+        if (this._isAbortError(e)) return;
+        appToast('Ошибка: ' + (e && e.message ? e.message : String(e)), { variant: 'error' });
+      } finally {
+        this.exportLoading = false;
+        this.exportModalOpen = false;
+        this.exportProgress = '';
         this._exportAbort = null;
       }
     },
@@ -2558,14 +3001,9 @@ function pageResourceDetail() {
       return String(y);
     },
 
-    _formatChartYTick(series, v) {
-      if (!series || !series.length) return String(v);
-      const k0 = series[0].axisKind;
-      const uniform = series.every(s => s.axisKind === k0);
-      if (uniform && k0 === 'cpu') return this.fmtCardSizing(v, 'cpu');
-      if (uniform && k0 === 'ram') return this.fmtCardSizing(v, 'ram');
-      if (uniform && k0 === 'storage') return this.fmtCardSizing(v, 'hdd');
-      return Number(v).toFixed(2);
+    _formatChartYTick(v, ticks) {
+      const decimals = chartYTickDecimals(ticks);
+      return formatChartYTickNumber(v, decimals);
     },
 
     /** Подпись оси Y, если все ряды одного типа. */
@@ -2576,6 +3014,10 @@ function pageResourceDetail() {
       if (k0 === 'cpu') return 'Ядра';
       if (k0 === 'ram') return 'GiB (RAM)';
       if (k0 === 'storage') return `GiB (${this.diskLabel()})`;
+      if (k0 === 'other') {
+        const units = [...new Set(series.map((s) => String(s.unit || '').trim()).filter(Boolean))];
+        if (units.length === 1) return units[0];
+      }
       return '';
     },
 
@@ -2598,22 +3040,18 @@ function pageResourceDetail() {
         if (!canvas) continue;
         const series = g.series || [];
         const yTitle = this._chartYAxisTitle(series);
-        // Chart.js: callback(value, index, ticks) — первый аргумент это число тика, не объект контекста.
-        const tickCallback = (value) => vm._formatChartYTick(series, value);
+        // Chart.js: callback(value, index, ticks) — value это число тика; ticks — все тики оси.
+        const tickCallback = (value, _index, ticks) => vm._formatChartYTick(value, ticks);
 
         const datasets = series.map((ch, dsi) => {
           const color = CHART_COLORS[dsi % CHART_COLORS.length];
-          const parts = [ch.title];
-          if (ch.axisKind === 'cpu') parts.push('(ядра)');
-          else if (ch.axisKind === 'ram' || ch.axisKind === 'storage') parts.push('(GiB)');
-          else if (ch.unit) parts.push(`(${ch.unit})`);
           const data = days.map(d => {
             const raw = ch.daily[d];
             if (raw == null || raw === undefined) return null;
             return vm._chartDisplayNumber(ch, raw);
           });
           return {
-            label: parts.join(' '),
+            label: ch.title,
             data,
             borderColor: color,
             backgroundColor: 'transparent',
