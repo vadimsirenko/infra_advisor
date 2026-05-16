@@ -82,5 +82,17 @@ public abstract class PostgresIntegrationTestBase {
     private static void execSql(Connection c, Resource r) {
         ScriptUtils.executeSqlScript(c, new EncodedResource(r, SQL_SCRIPT_CHARSET));
     }
+
+    /** Привязать тэг к правилу (нужно для {@code AnalysisService} — пересечение тэгов правила и ресурса). */
+    protected void linkRuleTag(org.springframework.jdbc.core.JdbcTemplate jdbc, int ruleId, String tagCode) {
+        jdbc.update(
+                """
+                INSERT INTO recommendation_rule_tag (rule_id, tag_id)
+                SELECT ?, t.id FROM tag t WHERE t.code = ?
+                ON CONFLICT DO NOTHING
+                """,
+                ruleId,
+                tagCode);
+    }
 }
 

@@ -4529,7 +4529,7 @@ function pageConfig() {
         let csv = await getText('/infra/export');
         if (csv == null) csv = '';
         if (String(csv).trim() === '') {
-          csv = '\uFEFF' + 'product_code;product_name;kontur;type;name;ip\n';
+          csv = '\uFEFF' + 'product_code;product_name;kontur;type;name;ip;tags\n';
         }
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);

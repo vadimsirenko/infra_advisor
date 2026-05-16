@@ -43,6 +43,39 @@ JOIN product p ON p.id = pec.product_id
 JOIN environment e ON e.id = pec.environment_id
 WHERE p.code = 'SNP' AND e.code IN ('dev', 'test');
 
+-- Тэги объектов (Flyway V30 backfill выполняется до сида — привязываем здесь)
+INSERT INTO virtual_machine_tag (virtual_machine_id, tag_id)
+SELECT vm.id, (SELECT t.id FROM tag t WHERE t.code = 'linux')
+FROM virtual_machine vm
+ON CONFLICT DO NOTHING;
+
+INSERT INTO okd_tag (okd_id, tag_id)
+SELECT o.id, (SELECT t.id FROM tag t WHERE t.code = 'okd')
+FROM okd o
+ON CONFLICT DO NOTHING;
+
+INSERT INTO container_tag (container_id, tag_id)
+SELECT c.id, (SELECT t.id FROM tag t WHERE t.code = 'container')
+FROM container c
+ON CONFLICT DO NOTHING;
+
+INSERT INTO okd_collect_config (okd_id, metric_id, handler_type, request_data, interval_sec, enabled)
+SELECT o.id, mc.id, mc.handler_type, NULL, 3600, true
+FROM okd o
+JOIN metric_catalog mc
+  ON mc.infra_type = 'okd'
+ AND mc.handler_type = 'prometheus'
+ AND mc.code <> 'FIND_CONTAINERS'
+ON CONFLICT ON CONSTRAINT okd_collect_config_okd_metric_key DO NOTHING;
+
+INSERT INTO virtual_machine_collect_config (virtual_machine_id, metric_id, handler_type, request_data, interval_sec, enabled)
+SELECT v.id, mc.id, mc.handler_type, NULL, 3600, true
+FROM virtual_machine v
+JOIN metric_catalog mc
+  ON mc.infra_type = 'vm'
+ AND mc.handler_type = 'prometheus'
+ON CONFLICT ON CONSTRAINT vm_collect_config_vm_metric_key DO NOTHING;
+
 -- Привязка контейнеров к okd (dev) — чтобы появился okd_container collect_target
 INSERT INTO okd_pod (okd_id, container_id, replic_count)
 SELECT o.id, c.id, 1

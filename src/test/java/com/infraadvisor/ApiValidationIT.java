@@ -248,8 +248,8 @@ public class ApiValidationIT extends PostgresIntegrationTestBase {
         Map<String, Object> body = rest.getForEntity("/metric-catalog/" + id, Map.class).getBody();
         assertThat(body).isNotNull();
         assertThat(body.get("chart_label"))
-                .as("chart_label совпадает с name, если в БД не задано отдельно")
-                .isEqualTo(body.get("name"));
+                .as("chart_label из сида V50 для группировки графиков CPU")
+                .isEqualTo("CPU");
     }
 
     @Test

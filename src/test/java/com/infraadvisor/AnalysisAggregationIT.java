@@ -57,6 +57,7 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
                         RETURNING id
                         """,
                         Integer.class);
+        linkRuleTag(jdbc, ruleId, "linux");
 
         LocalDate d1 = LocalDate.now().minusDays(3);
         LocalDate d2 = LocalDate.now().minusDays(2);
@@ -111,6 +112,7 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
                         RETURNING id
                         """,
                         Integer.class);
+        linkRuleTag(jdbc, ruleId, "linux");
 
         LocalDate d = LocalDate.now().minusDays(1);
         upsertMetric(ctId, metricId, d, d.atStartOfDay().toInstant(ZoneOffset.UTC), 1.0);
@@ -167,6 +169,7 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
                         RETURNING id
                         """,
                         Integer.class);
+        linkRuleTag(jdbc, ruleId, "linux");
 
         jdbc.update("DELETE FROM metrics WHERE collect_target_id=? AND metric_id=?", ctId, metricId);
 
@@ -209,6 +212,7 @@ public class AnalysisAggregationIT extends PostgresIntegrationTestBase {
                         RETURNING id
                         """,
                         Integer.class);
+        linkRuleTag(jdbc, ruleId, "linux");
 
         LocalDate d1 = LocalDate.now().minusDays(2);
         Instant ts1 = d1.atStartOfDay().toInstant(ZoneOffset.UTC);

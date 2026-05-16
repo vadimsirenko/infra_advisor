@@ -6,13 +6,13 @@ import java.util.Locale;
 import org.springframework.stereotype.Component;
 
 /**
- * Разбор CSV импорта инфраструктуры: UTF-8, разделитель {@code ;}, первые пять колонок; хвост строки отбрасывается.
+ * Разбор CSV импорта инфраструктуры: UTF-8, разделитель {@code ;}, колонки до {@code tags} включительно.
  */
 @Component
 public class InfraCsvImportParser {
 
     private static final String[] EXPECTED_HEADER =
-            new String[] {"product_code", "product_name", "kontur", "type", "name", "ip"};
+            new String[] {"product_code", "product_name", "kontur", "type", "name", "ip", "tags"};
 
     public List<InfraCsvParsedRow> parse(String raw) {
         String text = stripBom(raw == null ? "" : raw);
@@ -41,13 +41,11 @@ public class InfraCsvImportParser {
 
     private void validateHeader(String headerLine) {
         String[] cells = splitSemicolon(headerLine);
-        // Исторически было 5 колонок. Сейчас добавили 6-ю (ip) — принимаем оба варианта.
         if (cells.length < 5) {
             throw new IllegalArgumentException("В заголовке ожидается минимум 5 колонок");
         }
         for (int i = 0; i < EXPECTED_HEADER.length; i++) {
             if (i >= cells.length) {
-                // нет колонки ip — ок, оставим пустым
                 break;
             }
             String got = cells[i] == null ? "" : cells[i].trim().toLowerCase(Locale.ROOT);
@@ -75,6 +73,8 @@ public class InfraCsvImportParser {
         String type = cells[3] == null ? "" : cells[3].trim();
         String name = cells[4] == null ? "" : cells[4].trim();
         String ip = cells.length >= 6 && cells[5] != null ? cells[5].trim() : "";
+        String tagsRaw = cells.length >= 7 && cells[6] != null ? cells[6].trim() : "";
+        List<String> tagCodes = InfraCsvParsedRow.parseTagCodes(tagsRaw);
         if (productCode.isEmpty()) {
             throw new IllegalArgumentException("Строка " + lineNo + ": пустой Product_code");
         }
@@ -94,7 +94,7 @@ public class InfraCsvImportParser {
         if (!"okd".equals(t) && !"vm".equals(t)) {
             throw new IllegalArgumentException("Строка " + lineNo + ": type должен быть OKD или VM, сейчас: " + type);
         }
-        return new InfraCsvParsedRow(lineNo, productCode, productName, kontur, type, name, ip);
+        return new InfraCsvParsedRow(lineNo, productCode, productName, kontur, type, name, ip, tagCodes);
     }
 
     private static String[] splitSemicolon(String line) {

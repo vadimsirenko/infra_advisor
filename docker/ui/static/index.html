@@ -1858,12 +1858,12 @@
               <input type="file" x-ref="csvImportInput" accept=".csv,text/csv,text/plain" style="display:none"
                      @change="onCsvImportChange($event)">
               <button type="button" class="btn btn-secondary"
-                      title="Скачать CSV в формате импорта: все OKD и ВМ по продуктам и контурам"
+                      title="Скачать CSV: product_code; product_name; kontur; type; name; ip; tags (коды тэгов через запятую)"
                       @mousedown.prevent="downloadInfraCsvExport()">
                 Экспорт в CSV…
               </button>
               <button type="button" class="btn btn-secondary" :disabled="importingCsv || editingId==='new'"
-                      title="Формат: колонки product_code; product_name; kontur; type; name (разделитель «;»)"
+                      title="Формат: product_code; product_name; kontur; type; name; ip; tags (коды тэгов через запятую; при импорте только добавляются)"
                       @mousedown.prevent="openCsvImportPicker()">
                 <span x-show="!importingCsv">Импорт из CSV…</span>
                 <span x-show="importingCsv">Импорт…</span>

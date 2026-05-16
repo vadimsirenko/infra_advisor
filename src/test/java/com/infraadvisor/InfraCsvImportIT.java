@@ -45,6 +45,7 @@ public class InfraCsvImportIT extends PostgresIntegrationTestBase {
                         SELECT COUNT(*)::int FROM metric_catalog
                         WHERE infra_type = 'okd'
                           AND handler_type = 'prometheus'
+                          AND code <> 'FIND_CONTAINERS'
                         """,
                         Integer.class);
         int expectedVmPrometheusRows =
@@ -448,6 +449,89 @@ public class InfraCsvImportIT extends PostgresIntegrationTestBase {
         assertThat(metricsResponseHasEnabledWithConfig(mapper.readTree(vmMetricsUpper.getBody())))
                 .as("Регистр catalog_infra_type не должен обнулять выборку (нормализация в нижний регистр)")
                 .isTrue();
+    }
+
+    @Test
+    @DisplayName("Импорт CSV: колонка tags — создаёт новые тэги и только добавляет к OKD/VM")
+    void import_tagsColumn_createsAndAddsWithoutRemovingExisting() throws Exception {
+        final String productCode = "CSVIMP_TAGS";
+        String csvFirst =
+                "product_code;product_name;kontur;type;name;ip;tags\n"
+                        + productCode
+                        + ";Тэги;dev;OKD;ns-tags-dev;;okd,extra_okd\n"
+                        + productCode
+                        + ";Тэги;dev;VM;vm-tags-host;;linux\n";
+        assertThat(postCsv(csvFirst.getBytes(StandardCharsets.UTF_8)).getStatusCode().is2xxSuccessful())
+                .isTrue();
+
+        Integer okdId =
+                jdbc.queryForObject(
+                        """
+                        SELECT o.id FROM okd o
+                        JOIN product_environment pec ON pec.id = o.product_environment_id
+                        JOIN product p ON p.id = pec.product_id
+                        WHERE p.code = ? AND o.namespace = 'ns-tags-dev'
+                        """,
+                        Integer.class,
+                        productCode);
+        Integer vmId =
+                jdbc.queryForObject(
+                        """
+                        SELECT v.id FROM virtual_machine v
+                        JOIN product_environment pec ON pec.id = v.product_environment_id
+                        JOIN product p ON p.id = pec.product_id
+                        WHERE p.code = ? AND lower(v.host_name) = lower('vm-tags-host')
+                        """,
+                        Integer.class,
+                        productCode);
+
+        assertThat(tagCodesForOkd(okdId)).containsExactlyInAnyOrder("extra_okd", "okd");
+        assertThat(tagCodesForVm(vmId)).containsExactly("linux");
+
+        String csvSecond =
+                "product_code;product_name;kontur;type;name;ip;tags\n"
+                        + productCode
+                        + ";Тэги;dev;OKD;ns-tags-dev;;okd\n"
+                        + productCode
+                        + ";Тэги;dev;VM;vm-tags-host;;linux,windows\n";
+        assertThat(postCsv(csvSecond.getBytes(StandardCharsets.UTF_8)).getStatusCode().is2xxSuccessful())
+                .isTrue();
+
+        assertThat(tagCodesForOkd(okdId))
+                .as("повторный импорт не удаляет extra_okd")
+                .containsExactlyInAnyOrder("extra_okd", "okd");
+        assertThat(tagCodesForVm(vmId))
+                .as("добавляется новый тэг windows, linux остаётся")
+                .containsExactlyInAnyOrder("linux", "windows");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*)::int FROM tag WHERE code = 'windows'", Integer.class))
+                .as("несуществующий тэг создаётся при импорте")
+                .isEqualTo(1);
+    }
+
+    private List<String> tagCodesForOkd(int okdId) {
+        return jdbc.queryForList(
+                """
+                SELECT t.code FROM okd_tag ot
+                JOIN tag t ON t.id = ot.tag_id
+                WHERE ot.okd_id = ?
+                ORDER BY t.code
+                """,
+                String.class,
+                okdId);
+    }
+
+    private List<String> tagCodesForVm(int vmId) {
+        return jdbc.queryForList(
+                """
+                SELECT t.code FROM virtual_machine_tag vt
+                JOIN tag t ON t.id = vt.tag_id
+                WHERE vt.virtual_machine_id = ?
+                ORDER BY t.code
+                """,
+                String.class,
+                vmId);
     }
 
     /** Хотя бы одна строка метрик с реальным конфигом: иначе в UI все переключатели «выкл» (LEFT JOIN без cc). */

@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.infraadvisor.dto.InfraCsvImportDtos;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataAccessException;
@@ -96,17 +98,20 @@ public class InfraCsvImportService {
     }
 
     private static DedupResult dedupeRowsInFileOrder(List<InfraCsvParsedRow> parsedRows) {
-        List<InfraCsvParsedRow> uniqueRows = new ArrayList<>();
-        Set<String> seenKeys = new HashSet<>();
+        Map<String, InfraCsvParsedRow> byKey = new HashMap<>();
         int skippedDuplicateInFile = 0;
         for (InfraCsvParsedRow r : parsedRows) {
-            if (seenKeys.add(r.normalizedKey())) {
-                uniqueRows.add(r);
+            String key = r.normalizedKey();
+            InfraCsvParsedRow existing = byKey.get(key);
+            if (existing == null) {
+                byKey.put(key, r);
             } else {
+                byKey.put(key, existing.mergeTagsFrom(r));
                 skippedDuplicateInFile++;
             }
         }
-        return new DedupResult(parsedRows.size(), uniqueRows, skippedDuplicateInFile);
+        return new DedupResult(
+                parsedRows.size(), new ArrayList<>(byKey.values()), skippedDuplicateInFile);
     }
 
     private void validateKonturCodesExist(List<InfraCsvParsedRow> uniqueRows) {

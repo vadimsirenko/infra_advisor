@@ -15,15 +15,39 @@ class InfraCsvImportParserTest {
     @DisplayName("Корректный файл: три строки данных, BOM допускается")
     void parsesValidFile() {
         String csv =
-                "\uFEFFproduct_code;product_name;kontur;type;name\n"
-                        + "P1;Имя;dev;OKD;ns1\n"
-                        + "P1;Имя;dev;VM;h1\n"
-                        + "P2;Другое;test;VM;h2\n";
+                "\uFEFFproduct_code;product_name;kontur;type;name;ip;tags\n"
+                        + "P1;Имя;dev;OKD;ns1;;okd\n"
+                        + "P1;Имя;dev;VM;h1;;linux\n"
+                        + "P2;Другое;test;VM;h2;;\n";
         List<InfraCsvParsedRow> rows = parser.parse(csv);
         assertThat(rows).hasSize(3);
         assertThat(rows.get(0).normalizedKey()).isEqualTo(rows.get(0).normalizedKey());
         assertThat(rows.get(0).productCode()).isEqualTo("P1");
-        assertThat(rows.get(2).kontur()).isEqualTo("test");
+        assertThat(rows.get(0).tagCodes()).containsExactly("okd");
+        assertThat(rows.get(1).tagCodes()).containsExactly("linux");
+        assertThat(rows.get(2).tagCodes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Заголовок без ip и tags (6 колонок) — допускается")
+    void acceptsLegacyHeaderWithoutIpAndTags() {
+        String csv =
+                "product_code;product_name;kontur;type;name\n"
+                        + "P;N;dev;OKD;ns1\n";
+        List<InfraCsvParsedRow> rows = parser.parse(csv);
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).ip()).isEmpty();
+        assertThat(rows.get(0).tagCodes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Колонка tags: несколько кодов через запятую")
+    void parsesCommaSeparatedTags() {
+        String csv =
+                "product_code;product_name;kontur;type;name;ip;tags\n"
+                        + "P;N;dev;VM;host1;;linux, container ,windows\n";
+        List<InfraCsvParsedRow> rows = parser.parse(csv);
+        assertThat(rows.get(0).tagCodes()).containsExactly("linux", "container", "windows");
     }
 
     @Test
@@ -50,16 +74,5 @@ class InfraCsvImportParserTest {
         assertThatThrownBy(() -> parser.parse(csv))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("5 колонок");
-    }
-
-    @Test
-    @DisplayName("Лишние колонки после Name игнорируются (берём только первые пять)")
-    void ignoresTrailingColumns() {
-        String csv =
-                "product_code;product_name;kontur;type;name\n"
-                        + "P;N;dev;VM;host1;ignored;also-ignored\n";
-        List<InfraCsvParsedRow> rows = parser.parse(csv);
-        assertThat(rows).hasSize(1);
-        assertThat(rows.get(0).name()).isEqualTo("host1");
     }
 }

@@ -35,3 +35,8 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# postgres backup 
+# docker exec -t infra_advisor_postgres_dev pg_dump -U metrics -F c infra_advisor > backup.dump
+# cat backup.dump | docker exec -i infra_advisor_postgres_dev pg_restore -U metrics -d infra_advisor --clean
+backup.dump

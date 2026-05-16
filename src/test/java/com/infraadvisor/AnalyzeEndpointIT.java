@@ -81,14 +81,17 @@ public class AnalyzeEndpointIT extends PostgresIntegrationTestBase {
                                 .formatted(highCpuRuleName))
                 .anyMatch(highCpuRuleName::equals);
 
-        String highCpuFormula = "CPU_LIMITS > 0 and CPU_USAGE / CPU_LIMITS > 0.85";
         assertThat(
                         bffRecs.stream()
                                 .filter(Map.class::isInstance)
                                 .map(m -> (Map<?, ?>) m)
                                 .map(m -> Objects.toString(m.get("formula"), "")))
-                .as("Step: в ответе видна формула сработавшего правила (как в recommendation_rule)")
-                .anyMatch(highCpuFormula::equals);
+                .as("Step: в ответе видна формула methodology v2 (окна max_w30 / пороги T_*)")
+                .anyMatch(
+                        f ->
+                                f.contains("CPU_LIMITS")
+                                        && f.contains("CPU_USAGE")
+                                        && f.contains("T_cpu_high"));
     }
 }
 

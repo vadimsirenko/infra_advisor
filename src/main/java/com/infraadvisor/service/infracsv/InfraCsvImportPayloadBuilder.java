@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * После валидации CSV собирает JSON для {@code infra_apply_csv_import(jsonb)}: иерархия продукт → контуры (PEC) →
@@ -43,10 +45,11 @@ public final class InfraCsvImportPayloadBuilder {
                                     + "».");
                 }
                 pec.okdNamespace = ns;
+                pec.okdTags.addAll(row.tagCodes());
             } else if ("vm".equals(t)) {
                 String host = row.name().trim();
                 String ip = row.ip() == null ? "" : row.ip().trim();
-                pec.addVm(host, ip.isBlank() ? null : ip);
+                pec.addVm(host, ip.isBlank() ? null : ip, row.tagCodes());
             }
         }
 
@@ -69,6 +72,11 @@ public final class InfraCsvImportPayloadBuilder {
             e.put("environment_code", pa.environmentCode);
             if (pa.okdNamespace != null && !pa.okdNamespace.isBlank()) {
                 e.put("okd_namespace", pa.okdNamespace);
+                ArrayNode okdTags = mapper.createArrayNode();
+                for (String code : pa.okdTags) {
+                    okdTags.add(code);
+                }
+                e.set("okd_tags", okdTags);
             }
             ArrayNode vms = mapper.createArrayNode();
             for (VmAgg vmAgg : pa.vms.values()) {
@@ -79,6 +87,11 @@ public final class InfraCsvImportPayloadBuilder {
                 } else {
                     vm.put("ip", vmAgg.ip);
                 }
+                ArrayNode vmTags = mapper.createArrayNode();
+                for (String code : vmAgg.tags) {
+                    vmTags.add(code);
+                }
+                vm.set("tags", vmTags);
                 vms.add(vm);
             }
             e.set("vms", vms);
@@ -111,6 +124,7 @@ public final class InfraCsvImportPayloadBuilder {
         final String productCode;
         final String environmentCode;
         String okdNamespace;
+        final Set<String> okdTags = new LinkedHashSet<>();
         /** Ключ — lower(host). */
         final Map<String, VmAgg> vms = new LinkedHashMap<>();
 
@@ -119,15 +133,21 @@ public final class InfraCsvImportPayloadBuilder {
             this.environmentCode = environmentCode;
         }
 
-        void addVm(String host, String ip) {
+        void addVm(String host, String ip, Iterable<String> tagCodes) {
             String h = host.trim();
-            vms.putIfAbsent(h.toLowerCase(Locale.ROOT), new VmAgg(h, ip));
+            VmAgg vm = vms.computeIfAbsent(h.toLowerCase(Locale.ROOT), k -> new VmAgg(h, ip));
+            if (tagCodes != null) {
+                for (String code : tagCodes) {
+                    vm.tags.add(code);
+                }
+            }
         }
     }
 
     private static final class VmAgg {
         final String hostName;
         final String ip;
+        final Set<String> tags = new LinkedHashSet<>();
 
         VmAgg(String hostName, String ip) {
             this.hostName = hostName;
